@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { CodexRunner, isActiveWriterConflict } from "../server/codexRunner.js";
 
 process.env.CODEX_RUN_MODE = "simulation";
@@ -41,6 +42,27 @@ try {
   await runner.refreshExternalActivity(true);
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(job.status, "completed", "the queued prompt must start after the external writer releases the chat");
+
+  const deadWorker = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+  assert.equal(deadWorker.status, 0);
+  for (const [label, workerPid, scannedTurnId, expected] of [
+    ["interrupted turn", deadWorker.pid, "owned-turn", "completed"],
+    ["different turn", deadWorker.pid, "different-turn", "queued"],
+    ["live worker", process.pid, "owned-turn", "queued"]
+  ] as const) {
+    const recoveryPath = path.join(tempRoot, label + ".json");
+    const recoveryJob = { ...job, status: "running", nativeTurnId: "owned-turn", nativeWorkerPid: workerPid };
+    fs.writeFileSync(recoveryPath, JSON.stringify({ version: 1, pending: [{ job: recoveryJob, text: "original" }] }));
+    const recovered = new CodexRunner({
+      statePath: recoveryPath,
+      externalRunPollMs: 60_000,
+      getExternalActiveRuns: async () => [{ chatId, startedAt: new Date().toISOString(), turnId: scannedTurnId }]
+    });
+    recovered.start();
+    await recovered.refreshExternalActivity(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(recovered.recentJobs.find(candidate => candidate.id === job.id)?.status, expected, label);
+  }
 
   assert.equal(
     isActiveWriterConflict(`thread-store conflict: thread ${chatId} already has an active writer`),

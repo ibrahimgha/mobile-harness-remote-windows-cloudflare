@@ -78,7 +78,13 @@ try {
       $queuedJobs = @($recentJobs | Where-Object { $_.status -eq "queued" }).Count
       Write-RestartLog "activeJobs=$activeJobs queuedJobs=$queuedJobs reportedActiveJobs=$reportedActiveJobs reportedQueuedJobs=$reportedQueuedJobs"
 
-      if ($activeJobs -eq 0 -and $queuedJobs -eq 0) {
+      if ($activeJobs -eq 0 -and $queuedJobs -eq 0 -and $reportedActiveJobs -eq 0 -and $reportedQueuedJobs -eq 0) {
+        Start-Sleep -Seconds 5
+        $recheck = Get-RemoteState -Token $token
+        $busy = @($recheck.runner.recentJobs | Where-Object { $_.status -in @("running", "queued") }).Count
+        if ($busy -gt 0 -or [int]$recheck.runner.activeJobs -gt 0 -or [int]$recheck.runner.queuedJobs -gt 0) {
+          continue
+        }
         $ready = $true
         break
       }
@@ -93,7 +99,6 @@ try {
     throw "Timed out waiting for active and queued workers; backend was not restarted"
   }
 
-  Start-Sleep -Seconds 5
   $appPidPath = Join-Path $runtimeDir "codex-window-remote-app.pid"
   $oldAppProcessId = Get-Content -LiteralPath $appPidPath | Select-Object -Last 1
   $serviceScript = Join-Path $ProjectRoot "scripts\service.ps1"
@@ -112,6 +117,8 @@ try {
   # Start-Process -Wait follows the restarted service's descendant process tree on
   # Windows, so it never returns while the new backend is healthy and running.
   # Wait only for the short-lived service command itself.
+  # Cache the handle so Windows PowerShell retains the process exit code.
+  $null = $restartProcess.Handle
   if (-not $restartProcess.WaitForExit(120000)) {
     throw "Service restart command did not exit within 120 seconds"
   }

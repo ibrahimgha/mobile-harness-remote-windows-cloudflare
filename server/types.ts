@@ -107,6 +107,8 @@ export type CodexRunJob = {
   status: CodexRunStatus;
   kind?: "prompt" | "steer";
   nativeTurnId?: string;
+  nativeWorkerPid?: number;
+  interruptedNativeTurn?: { id: string; pid: number };
   steeredIntoJobId?: string;
   steeringState?: "sending" | "accepted" | "confirmed" | "uncertain";
   recoveredAfterRestart?: boolean;

@@ -5,6 +5,7 @@ import path from "node:path";
 export type ActiveSessionRun = {
   chatId: string;
   startedAt: string;
+  turnId?: string;
 };
 
 type SessionFileCacheEntry = {
@@ -126,18 +127,13 @@ export function activeRunFromSessionText(chatId: string, text: string): ActiveSe
   let latest: { index: number; kind: "started" | "terminal"; startedAt: string | null } | null = null;
 
   for (const marker of lifecycleMarkers) {
-    let markerIndex = text.lastIndexOf(marker.value);
-
-    while (markerIndex >= 0) {
-      if (!latest || markerIndex > latest.index) {
-        latest = {
-          index: markerIndex,
-          kind: marker.kind,
-          startedAt: marker.kind === "started" ? timestampNearMarker(text, markerIndex) : null
-        };
-      }
-
-      markerIndex = text.lastIndexOf(marker.value, markerIndex - 1);
+    const markerIndex = text.lastIndexOf(marker.value);
+    if (markerIndex >= 0 && (!latest || markerIndex > latest.index)) {
+      latest = {
+        index: markerIndex,
+        kind: marker.kind,
+        startedAt: marker.kind === "started" ? timestampNearMarker(text, markerIndex) : null
+      };
     }
   }
 
@@ -145,7 +141,11 @@ export function activeRunFromSessionText(chatId: string, text: string): ActiveSe
     return null;
   }
 
-  return { chatId, startedAt: latest.startedAt };
+  const lineStart = text.lastIndexOf("\n", latest.index - 1) + 1;
+  const lineEnd = text.indexOf("\n", latest.index);
+  const markerLine = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+  const turnId = markerLine.match(/"turn_id"\s*:\s*"([^"]+)"/)?.[1];
+  return { chatId, startedAt: latest.startedAt, ...(turnId ? { turnId } : {}) };
 }
 
 async function readFileSlice(filePath: string, start: number, length: number): Promise<Buffer> {

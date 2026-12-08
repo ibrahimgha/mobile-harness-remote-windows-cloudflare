@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import fs from "node:fs/promises";
 import { transcriptLines } from "./transcriptLines.js";
+import type { ActiveSessionRun } from "./sessionActivity.js";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -27,7 +28,7 @@ type CodexRunnerOptions = {
   getRunSettings?: () => CodexRunSettings;
   statePath?: string | null;
   remoteSkill?: RemoteSkillContext;
-  getExternalActiveRuns?: (force?: boolean) => Promise<Array<{ chatId: string; startedAt: string }>>;
+  getExternalActiveRuns?: (force?: boolean) => Promise<ActiveSessionRun[]>;
   onExternalJobsChange?: () => void;
   externalRunPollMs?: number;
 };
@@ -398,6 +399,19 @@ export class CodexRunner {
       const runs = await this.getExternalActiveRuns?.(force) ?? [];
       const now = Date.now();
       const next = new Map(runs.filter(run => {
+        if (run.turnId && this.queue.some(({ job }) => {
+          const interrupted = job.interruptedNativeTurn;
+          // A transcript marker can outlive our worker. Ignore it only when
+          // both the turn identity and the dead worker match a recovery job.
+          if (job.chatId !== run.chatId || !interrupted || interrupted.id !== run.turnId ||
+              !Number.isSafeInteger(interrupted.pid) || interrupted.pid <= 0) return false;
+          try {
+            process.kill(interrupted.pid, 0);
+            return false;
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code === "ESRCH";
+          }
+        })) return false;
         const started = Date.parse(run.startedAt);
         if (!Number.isFinite(started)) return true;
         return ![...this.jobs.values()].some(job => {
@@ -918,6 +932,7 @@ export class CodexRunner {
         bypassSandbox: this.bypassSandbox,
         onTurnId: (turnId) => {
           job.nativeTurnId = turnId;
+          job.nativeWorkerPid = child.pid;
           this.persistPendingState();
         },
         onUserMessage: (clientId) => {
@@ -1517,6 +1532,9 @@ export class CodexRunner {
           restoredJob.message = "Restart interrupted steering confirmation. Prompt saved and held to prevent duplicate delivery; check the chat before resubmitting.";
         }
         if (restoredJob.status === "running") {
+          if (restoredJob.nativeTurnId && restoredJob.nativeWorkerPid) {
+            restoredJob.interruptedNativeTurn = { id: restoredJob.nativeTurnId, pid: restoredJob.nativeWorkerPid };
+          }
           restoredJob.status = "queued";
           restoredJob.kind = "prompt";
           restoredJob.recoveredAfterRestart = true;
@@ -1525,6 +1543,7 @@ export class CodexRunner {
           restoredJob.exitCode = undefined;
           restoredJob.signal = undefined;
           restoredJob.nativeTurnId = undefined;
+          restoredJob.nativeWorkerPid = undefined;
           restoredJob.promptPreview = "resume";
           restoredJob.promptHash = "service-restart-resume";
           restoredJob.textLength = 6;
