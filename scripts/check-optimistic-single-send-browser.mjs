@@ -34,7 +34,8 @@ try {
     {id:'old-prompt',role:'user',kind:'user_prompt',text:'Earlier task',createdAt:at},
     {id:'old-reply',role:'assistant',kind:'assistant_final',isFinal:true,text:Array.from({length:12},(_,i)=>`Earlier response paragraph ${i+1}. This belongs to the previous completed task.`).join('\n\n'),createdAt:at}
   ];
-  let submittedJob=null, posts=0, historyReads=0;
+  let submittedJob=null, posts=0, historyReads=0, releaseReloadHistory;
+  let reloadHistoryGate;
   const prompt='One new message. Keep this bubble visible while I touch nothing.';
   await page.route('**/api/**',async route=>{
     const pathname=new URL(route.request().url()).pathname;
@@ -53,6 +54,7 @@ try {
     else if(pathname.endsWith('/jobs'))body={jobs:submittedJob?[submittedJob]:[],activeJobs:submittedJob?1:0,queuedJobs:0};
     else if(pathname==='/api/chats/single-send'){
       historyReads++;
+      if(reloadHistoryGate) await reloadHistoryGate;
       body={...summary,messages,lastPrompt:messages[0],lastResponse:messages[1],messagePage:{hasMore:false,visibleTurns:1,totalTurns:1}};
     }
     else if(pathname==='/api/chats/activity')body={runs:[]};
@@ -98,6 +100,37 @@ try {
   assert.equal(new Set(samples.map(s=>s.renderKey)).size,1,'the real transcript echo must not remount the bubble');
   assert.deepEqual(errors,[]);
   console.log('PASS: one send, no further interaction; idle polls, completion before echo, and final transcript retain one bubble in place and in view.');
+
+  // Reopen a cache like the reported phone: older local bubbles were appended
+  // behind the last saved answer even though their timestamps came before it.
+  await page.addInitScript(({summary,messages,echoAt})=>{
+    if(sessionStorage.getItem('timeline-order-seeded')) return;
+    const oldPrompts=[10000,5000].map((delta,index)=>{
+      const time=Date.parse(echoAt)-delta;
+      return {id:'optimistic-user-'+time,role:'user',kind:'user_prompt',text:'Repeat a short instruction',createdAt:new Date(time).toISOString(),clientRequestId:'old-request-'+index};
+    });
+    const chat={...summary,messages:[...messages,...oldPrompts],lastPrompt:messages.at(-2),lastResponse:messages.at(-1),messagePage:{hasMore:false,visibleTurns:10,totalTurns:10}};
+    localStorage.setItem('chat-history-cache-v3',JSON.stringify([{chat,mode:'final',cachedAt:echoAt}]));
+    sessionStorage.setItem('timeline-order-seeded','true');
+  },{summary,messages,echoAt});
+  reloadHistoryGate=new Promise(resolve=>{releaseReloadHistory=resolve;});
+  await page.reload({waitUntil:'domcontentloaded'});
+  const content=page.locator('.chat-content');
+  await content.getByText('Answer to the single message.',{exact:true}).waitFor();
+  await content.getByText('Repeat a short instruction',{exact:true}).last().waitFor();
+  const assertOrder=async (latest)=>{
+    const bubbles=await content.locator('article p').allTextContents();
+    assert.equal(bubbles.filter(x=>x==='Repeat a short instruction').length,2,'distinct older sends are preserved');
+    assert.ok(bubbles.lastIndexOf('Repeat a short instruction') < bubbles.indexOf(latest),'old optimistic prompts cannot stick below a newer saved response');
+  };
+  try { await assertOrder('Answer to the single message.'); }
+  finally { releaseReloadHistory(); reloadHistoryGate=undefined; }
+  const latestAt=new Date().toISOString();
+  messages.push({id:'later-question',role:'user',kind:'user_prompt',text:'A newer question',createdAt:latestAt},
+    {id:'later-answer',role:'assistant',kind:'assistant_final',isFinal:true,text:'A newer response',createdAt:latestAt});
+  await content.getByText('A newer response',{exact:true}).waitFor();
+  await assertOrder('A newer response');
+  console.log('PASS: stale cached prompt bubbles neither follow nor displace newer replies after reopening or polling.');
 } finally {
   await browser?.close();await server.close();
   const resolved=path.resolve(scratch);

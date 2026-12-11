@@ -1063,13 +1063,16 @@ function mergeChatDetailPreservingOptimistic(
     return true;
   });
 
+  // Local-only bubbles are not anchors for the server window. Reinsert them by
+  // time below, including entries carried over from a previously misordered cache.
+  const localIds = new Set(optimisticMessages.map(message => message.id));
   const mergedWindow = preserveExistingMessages
-    ? mergeTranscriptWindow(current.messages ?? [], incomingMessages, messagesRepresentSameTranscriptItem)
+    ? mergeTranscriptWindow((current.messages ?? []).filter(message => !localIds.has(message.id)), incomingMessages, messagesRepresentSameTranscriptItem)
     : incomingMessages;
   const preservedMessageCount = Math.max(0, mergedWindow.length - incomingMessages.length);
-  const messages = dedupeMessagesById([...mergedWindow, ...optimisticMessages.map(message =>
+  const messages = mergeRunStatusTimeline(mergedWindow, optimisticMessages.map(message =>
     message.queuedJobId && echoedQueueIds.has(message.queuedJobId) ? { ...message, queuedJobId: undefined } : message
-  )]);
+  ));
   const lastOptimisticPrompt = optimisticMessages.filter(message => isOptimisticPromptMessage(message) && !message.queuedJobId).at(-1);
 
   if (!lastOptimisticPrompt && !optimisticMessages.some(message => message.queuedJobId) && !preservedMessageCount) {
@@ -4788,7 +4791,14 @@ export function App() {
         ? runFailureMessages.filter((message) => (Date.parse(message.createdAt) || 0) >= firstTranscriptMs)
         : runFailureMessages;
 
-      return mergeRunStatusTimeline<VisibleChatMessage>(transcriptMessages, scopedRunFailures);
+      // The persisted cache can have local optimistic bubbles after newer
+      // transcript entries. Display them in order even before the first poll.
+      const local = transcriptMessages.filter(message => isOptimisticPromptMessage(message) || isOptimisticVoiceNoteMessage(message));
+      const localIds = new Set(local.map(message => message.id));
+      return mergeRunStatusTimeline<VisibleChatMessage>(
+        transcriptMessages.filter(message => !localIds.has(message.id)),
+        [...local, ...scopedRunFailures]
+      );
     },
     [runFailureMessages, transcriptMessages]
   );
@@ -4811,11 +4821,11 @@ export function App() {
         return text === preview || (preview.endsWith("...") && text.startsWith(preview.slice(0, -3)));
       })
     );
-    const settledMessages = timelineMessages.filter(message => !message.queuedJobId && (showInjectedInstructions || !isInjectedInstruction(message)));
+    let settledMessages = timelineMessages.filter(message => !message.queuedJobId && (showInjectedInstructions || !isInjectedInstruction(message)));
     if (running && preview && !alreadyShown) {
       // A restored PWA has no in-memory send overlay. Use the confirmed job
       // until its user turn becomes available in the transcript.
-      settledMessages.push({
+      const runningPrompt: VisibleChatMessage = {
         id: `running-prompt-${running.id}`,
         role: "user",
         kind: "user_prompt",
@@ -4824,13 +4834,14 @@ export function App() {
         model: running.settings?.model,
         reasoningEffort: running.settings?.reasoningEffort,
         speed: running.settings?.speed
-      });
+      };
+      settledMessages = mergeRunStatusTimeline(settledMessages, [runningPrompt]);
     }
-    const messages = messagesForViewMode(
+    const messages = mergeRunStatusTimeline(messagesForViewMode(
       settledMessages,
       selectedChatMessageViewMode,
       selectedDisplayJob
-    ).concat(queuedPreviews);
+    ), queuedPreviews);
     if (!pendingPrompt || pendingPrompt.chatId !== selectedChatId) return messages;
     // A job event can put the card on screen before the POST reply arrives.
     if (selectedQueuedServerJobs.some(job => job.clientRequestId === pendingPrompt.clientRequestId)) return messages;
@@ -4841,7 +4852,7 @@ export function App() {
         (message.text.trimEnd() === prompt.text.trimEnd() &&
           Date.parse(message.createdAt) >= Date.parse(prompt.createdAt)))
     )) return messages;
-    return [...messages, ...pendingPrompt.messages];
+    return mergeRunStatusTimeline(messages, pendingPrompt.messages);
   }, [durationNow, selectedChatMessageViewMode, selectedDisplayJob, timelineMessages, showInjectedInstructions, pendingPrompt, selectedChatId, transcriptMessages, selectedQueuedServerJobs, selectedJobs]);
   const visibleMessageItems = useMemo(
     () => transcriptRenderItems(visibleMessages, chatMessageStableSignature),
