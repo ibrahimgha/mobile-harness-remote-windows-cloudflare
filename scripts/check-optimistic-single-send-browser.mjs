@@ -62,7 +62,7 @@ try {
   });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?chat=single-send`,{waitUntil:'domcontentloaded'});
   await page.getByText('Earlier response paragraph 12.',{exact:false}).waitFor();
-  assert.equal(await page.locator('.composer-power-model').textContent(),'Sol 6.2 Medium');
+  await page.locator('.composer-power-model').filter({hasText:'Sol 6.2 Medium'}).waitFor({state:'attached'});
   await page.getByRole('textbox',{name:'New prompt'}).fill(prompt);
   await page.getByRole('button',{name:'Send prompt',exact:true}).click();
   await page.locator('.chat-content').getByText(prompt,{exact:true}).waitFor();
@@ -107,7 +107,9 @@ try {
     if(sessionStorage.getItem('timeline-order-seeded')) return;
     const oldPrompts=[10000,5000].map((delta,index)=>{
       const time=Date.parse(echoAt)-delta;
-      return {id:'optimistic-user-'+time,role:'user',kind:'user_prompt',text:'Repeat a short instruction',createdAt:new Date(time).toISOString(),clientRequestId:'old-request-'+index};
+      const createdAt=new Date(time).toISOString();
+      return {id:'optimistic-user-'+time,role:'user',kind:'user_prompt',text:'Repeat a short instruction',createdAt,clientRequestId:'old-request-'+index,
+        ...(index===1?{renderCreatedAt:createdAt}:{})};
     });
     const chat={...summary,messages:[...messages,...oldPrompts],lastPrompt:messages.at(-2),lastResponse:messages.at(-1),messagePage:{hasMore:false,visibleTurns:10,totalTurns:10}};
     localStorage.setItem('chat-history-cache-v3',JSON.stringify([{chat,mode:'final',cachedAt:echoAt}]));
@@ -121,7 +123,8 @@ try {
   const assertOrder=async (latest)=>{
     const bubbles=await content.locator('article p').allTextContents();
     assert.equal(bubbles.filter(x=>x==='Repeat a short instruction').length,2,'distinct older sends are preserved');
-    assert.ok(bubbles.lastIndexOf('Repeat a short instruction') < bubbles.indexOf(latest),'old optimistic prompts cannot stick below a newer saved response');
+    assert.ok(bubbles.lastIndexOf('Repeat a short instruction') < bubbles.indexOf(latest),
+      `old optimistic prompts cannot stick below a newer saved response: ${JSON.stringify(await content.locator('article').evaluateAll(nodes=>nodes.slice(-6).map(node=>[node.querySelector('time')?.dateTime,node.querySelector('p')?.textContent])))}`);
   };
   try { await assertOrder('Answer to the single message.'); }
   finally { releaseReloadHistory(); reloadHistoryGate=undefined; }

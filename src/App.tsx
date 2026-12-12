@@ -944,6 +944,10 @@ function isOptimisticPromptMessage(message: ChatTranscriptMessage) {
   return message.role === "user" && message.id.startsWith("optimistic-user-");
 }
 
+function hasConfirmedPromptTime(message: ChatTranscriptMessage) {
+  return message.renderCreatedAt !== undefined && message.renderCreatedAt !== message.createdAt;
+}
+
 function isOptimisticVoiceNoteMessage(message: ChatTranscriptMessage) {
   return message.kind === "voice_note" && message.id.startsWith("optimistic-voice-");
 }
@@ -996,11 +1000,12 @@ function findServerPromptMatchIndex(messages: ChatTranscriptMessage[], optimisti
     if (message.role !== "user" || message.text.trimEnd() !== optimistic.text.trimEnd()) {
       return false;
     }
-    // An echo already matched to another send cannot acknowledge this one too.
-    if (isOptimisticPromptMessage(message)) return message.id === optimistic.id;
+    // A cached local bubble (including the same ID) is not a server echo.
+    // A row already matched to another send cannot acknowledge this one either.
+    if (isOptimisticPromptMessage(message)) return false;
 
     // A confirmed echo must not claim a later turn with the same prompt text.
-    if (optimistic.renderCreatedAt !== undefined) return message.createdAt === optimistic.createdAt;
+    if (hasConfirmedPromptTime(optimistic)) return message.createdAt === optimistic.createdAt;
 
     const messageTime = Date.parse(message.createdAt);
 
@@ -4801,10 +4806,10 @@ export function App() {
       // The persisted cache can have local optimistic bubbles after newer
       // transcript entries. Display them in order even before the first poll.
       const echoedTimes = new Map(transcriptMessages
-        .filter(message => isOptimisticPromptMessage(message) && message.renderCreatedAt !== undefined)
+        .filter(message => isOptimisticPromptMessage(message) && hasConfirmedPromptTime(message))
         .map(message => [message.renderCreatedAt, message.createdAt]));
       const local = transcriptMessages.filter(message =>
-        (isOptimisticPromptMessage(message) && message.renderCreatedAt === undefined) || isOptimisticVoiceNoteMessage(message)
+        (isOptimisticPromptMessage(message) && !hasConfirmedPromptTime(message)) || isOptimisticVoiceNoteMessage(message)
       ).map(message => {
         const echoAt = isOptimisticVoiceNoteMessage(message) ? echoedTimes.get(message.createdAt) : undefined;
         return echoAt ? { ...message, createdAt: echoAt, renderCreatedAt: message.createdAt } : message;
