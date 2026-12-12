@@ -1,6 +1,7 @@
 export type TranscriptWindowItem = {
   id: string;
   createdAt: string;
+  renderCreatedAt?: string;
 };
 
 /** Insert terminal job notices at their event time, never after newer replies.
@@ -38,7 +39,7 @@ export function transcriptRenderItems<T extends TranscriptWindowItem>(messages: 
     // Identical prompts in different turns are different anchors. Neither a
     // prepended "resume" nor an appended one may steal an existing DOM key.
     // Backend IDs and volatile run metadata deliberately stay out of the key.
-    const identity = `${message.createdAt}\u001e${signature(message)}`;
+    const identity = `${message.renderCreatedAt ?? message.createdAt}\u001e${signature(message)}`;
     const occurrence = occurrences.get(identity) ?? 0;
     occurrences.set(identity, occurrence + 1);
     return { message, renderKey: `${stableHash(identity)}-${occurrence}` };

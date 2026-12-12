@@ -222,12 +222,23 @@ try {
   assert.equal(await queueCard.count(),1);
   assert.equal(await bubble(queuedPrompt).count(),0);
   // Starting the job removes the card before its transcript is available.
-  submittedJob={...submittedJob,status:'running',startedAt:new Date(await page.evaluate(()=>Date.now())).toISOString()};
+  const startTime=await page.evaluate(()=>Date.now());
+  const precedingAt=new Date(startTime-1000).toISOString();
+  messages.push({id:'preceding-run-final',role:'assistant',kind:'assistant_final',isFinal:true,text:'Previous job finished while prompt was queued',createdAt:precedingAt});
+  submittedJob={...submittedJob,status:'running',startedAt:new Date(startTime).toISOString()};
   await page.getByRole('button',{name:'Chat actions',exact:true}).click();
   await page.getByRole('button',{name:'Refresh this chat',exact:true}).click();
   await bubble(queuedPrompt).waitFor();
   assert.equal(await queueCard.count(),0);
   assert.equal(await bubble(queuedPrompt).count(),1);
+  const queueKey=await bubble(queuedPrompt).locator('xpath=ancestor::article').getAttribute('data-render-key');
+  const assertQueuedTurnOrder=async()=>{
+    const texts=await page.locator('.chat-content article p').allTextContents();
+    assert.ok(texts.indexOf('Previous job finished while prompt was queued') < texts.indexOf(queuedPrompt),
+      'queued turn belongs after the previous run response, not at enqueue time');
+  };
+  await bubble('Previous job finished while prompt was queued').waitFor();
+  await assertQueuedTurnOrder();
   const echoAt=new Date(await page.evaluate(()=>Date.now())).toISOString();
   messages.push({id:'queued-echo',role:'user',kind:'user_prompt',text:queuedPrompt,createdAt:echoAt});
   messages.push({id:'queued-reply',role:'assistant',kind:'assistant_final',isFinal:true,text:'Queued echo confirmed',createdAt:echoAt});
@@ -236,6 +247,8 @@ try {
   await page.getByRole('button',{name:'Refresh this chat',exact:true}).click();
   await bubble('Queued echo confirmed').waitFor();
   assert.equal(await bubble(queuedPrompt).count(),1);
+  await assertQueuedTurnOrder();
+  assert.equal(await bubble(queuedPrompt).locator('xpath=ancestor::article').getAttribute('data-render-key'),queueKey);
   const samples=await page.evaluate(()=>window.stopBubbleObservation());
   assert.ok(samples.length>2 && samples.every(n=>n===1),`queued bubble continuity: ${samples.join(',')}`);
   const cancelledPrompt='Edit this queued fixture';

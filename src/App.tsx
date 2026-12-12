@@ -279,6 +279,7 @@ type ChatTranscriptMessage = ChatMessageExcerpt & {
   voiceNoteUrl?: string;
   voiceNoteMimeType?: string;
   queuedJobId?: string;
+  renderCreatedAt?: string;
   clientRequestId?: string;
   model?: string;
   reasoningEffort?: CodexRunSettings["reasoningEffort"];
@@ -998,6 +999,9 @@ function findServerPromptMatchIndex(messages: ChatTranscriptMessage[], optimisti
     // An echo already matched to another send cannot acknowledge this one too.
     if (isOptimisticPromptMessage(message)) return message.id === optimistic.id;
 
+    // A confirmed echo must not claim a later turn with the same prompt text.
+    if (optimistic.renderCreatedAt !== undefined) return message.createdAt === optimistic.createdAt;
+
     const messageTime = Date.parse(message.createdAt);
 
     if (!Number.isFinite(optimisticTime) || !Number.isFinite(messageTime)) {
@@ -1051,7 +1055,7 @@ function mergeChatDetailPreservingOptimistic(
       incomingMessages[matchingPromptIndex] = {
         ...preserveOptimisticRunSettings(serverMessage, message),
         id: message.id,
-        createdAt: message.createdAt,
+        renderCreatedAt: message.renderCreatedAt ?? message.createdAt,
         clientRequestId: message.clientRequestId,
         label: message.label ?? serverMessage.label
       };
@@ -1134,6 +1138,7 @@ function sameChatDetailForRender(a: ChatDetail | null, b: ChatDetail) {
       message.role === other.role &&
       message.kind === other.kind &&
       message.queuedJobId === other.queuedJobId &&
+      message.renderCreatedAt === other.renderCreatedAt &&
       message.createdAt === other.createdAt &&
       message.text === other.text &&
       (message.label ?? "") === (other.label ?? "") &&
@@ -1171,6 +1176,8 @@ function sameChatDetailForQuietRefresh(a: ChatDetail | null, b: ChatDetail) {
     return (
       other &&
       message.queuedJobId === other.queuedJobId &&
+      message.renderCreatedAt === other.renderCreatedAt &&
+      message.createdAt === other.createdAt &&
       chatMessageStableSignature(message) === chatMessageStableSignature(other)
     );
   });
@@ -4793,7 +4800,15 @@ export function App() {
 
       // The persisted cache can have local optimistic bubbles after newer
       // transcript entries. Display them in order even before the first poll.
-      const local = transcriptMessages.filter(message => isOptimisticPromptMessage(message) || isOptimisticVoiceNoteMessage(message));
+      const echoedTimes = new Map(transcriptMessages
+        .filter(message => isOptimisticPromptMessage(message) && message.renderCreatedAt !== undefined)
+        .map(message => [message.renderCreatedAt, message.createdAt]));
+      const local = transcriptMessages.filter(message =>
+        (isOptimisticPromptMessage(message) && message.renderCreatedAt === undefined) || isOptimisticVoiceNoteMessage(message)
+      ).map(message => {
+        const echoAt = isOptimisticVoiceNoteMessage(message) ? echoedTimes.get(message.createdAt) : undefined;
+        return echoAt ? { ...message, createdAt: echoAt, renderCreatedAt: message.createdAt } : message;
+      });
       const localIds = new Set(local.map(message => message.id));
       return mergeRunStatusTimeline<VisibleChatMessage>(
         transcriptMessages.filter(message => !localIds.has(message.id)),
@@ -4806,11 +4821,16 @@ export function App() {
     const queueCardIds = new Set(selectedQueuedServerJobs.map(job => job.id));
     // Keep the preview for the handoff to the transcript, but render only the
     // queue card while that same job is visible in Command queue.
-    const queuedPreviews = timelineMessages.filter(message => message.queuedJobId && !queueCardIds.has(message.queuedJobId));
+    const queuedPreviews = timelineMessages
+      .filter(message => message.queuedJobId && !queueCardIds.has(message.queuedJobId))
+      .map(message => {
+        const startedAt = selectedJobs.find(job => job.id === message.queuedJobId)?.startedAt;
+        return startedAt ? { ...message, createdAt: startedAt, renderCreatedAt: message.createdAt } : message;
+      });
     const running = selectedJobs.find(job => job.status === "running" && isActiveJob(job) &&
       job.clientRequestId && job.kind !== "steer" && !job.id.startsWith("session-run-") && !queueCardIds.has(job.id));
     const preview = running?.promptPreview?.trim();
-    const runningAt = running ? Date.parse(running.createdAt) : NaN;
+    const runningAt = running ? Date.parse(running.startedAt ?? running.createdAt) : NaN;
     const alreadyShown = running && (
       (pendingPrompt && pendingPrompt.chatId === selectedChatId && pendingPrompt.clientRequestId === running.clientRequestId) ||
       timelineMessages.some(message => {
@@ -4830,7 +4850,7 @@ export function App() {
         role: "user",
         kind: "user_prompt",
         text: preview,
-        createdAt: running.createdAt,
+        createdAt: running.startedAt ?? running.createdAt,
         model: running.settings?.model,
         reasoningEffort: running.settings?.reasoningEffort,
         speed: running.settings?.speed
@@ -6447,7 +6467,7 @@ export function App() {
             messages[matchingPromptIndex] = {
               ...preserveOptimisticRunSettings(serverMessage, message),
               id: message.id,
-              createdAt: message.createdAt,
+              renderCreatedAt: message.createdAt,
               clientRequestId: message.clientRequestId,
               label: message.label ?? serverMessage.label
             };
