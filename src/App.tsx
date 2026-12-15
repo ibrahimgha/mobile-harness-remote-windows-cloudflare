@@ -74,6 +74,7 @@ import { installComposerOverlap } from "./composerOverlap";
 import { composerDOMSnapshot, composerDOMSelection } from "./composerDOM";
 import { isConfirmedActiveJob, confirmedActiveJobVersions, activeChatIdsForRevalidation, preferredJobVersion } from "./jobActivity";
 import { isPowerBarTheme, powerBarThemes, powerBarTexture, powerBarTint, usePowerBarTheme, type PowerBarTheme } from "./powerBarThemes";
+import { modelPowerPresets, type ModelPowerPreset } from "./modelPowerPresets";
 import { isVoiceOrbTheme, useVoiceOrbTheme, voiceOrbThemes, type VoiceOrbTheme } from "./voiceOrbThemes";
 import { ConfirmationSuggestions } from "./ConfirmationSuggestions";
 const PdfDocumentViewer = lazy(() => import("./PdfDocumentViewer").then((module) => ({ default: module.PdfDocumentViewer })));
@@ -3288,21 +3289,7 @@ function settingLabel(value: string) {
     .join(" ");
 }
 
-const codexPowerSettings: Array<{
-  model: string;
-  reasoningEffort: CodexRunSettings["reasoningEffort"];
-  modelLabel: string;
-  effortLabel: string;
-}> = [
-  { model: "gpt-6-luna", reasoningEffort: "low", modelLabel: "Luna", effortLabel: "Light" },
-  { model: "gpt-6-luna", reasoningEffort: "max", modelLabel: "Luna", effortLabel: "Max" },
-  { model: "gpt-6.2-sol", reasoningEffort: "low", modelLabel: "Sol 6.2", effortLabel: "Low" },
-  { model: "gpt-6.2-sol", reasoningEffort: "medium", modelLabel: "Sol 6.2", effortLabel: "Medium" },
-  { model: "gpt-6.2-sol", reasoningEffort: "max", modelLabel: "Sol 6.2", effortLabel: "Max" },
-  { model: "gpt-6.2-astra", reasoningEffort: "max", modelLabel: "Astra 6.2", effortLabel: "Max" }
-];
-
-function powerSettingLabel(setting: (typeof codexPowerSettings)[number]) {
+function powerSettingLabel(setting: ModelPowerPreset) {
   return `${setting.modelLabel} ${setting.effortLabel}`;
 }
 
@@ -3446,18 +3433,7 @@ export function RunSettingsPanel({
   const selectedCapability = available.modelCapabilities?.[current.model];
   const availableReasoningEfforts = selectedCapability?.reasoningEfforts ?? available.reasoningEfforts;
   const availableSpeeds = selectedCapability?.speeds ?? available.speeds;
-  const powerSettings = useMemo(
-    () =>
-      codexPowerSettings.filter((setting) => {
-        if (!available.models.includes(setting.model)) {
-          return false;
-        }
-
-        const capability = available.modelCapabilities?.[setting.model];
-        return capability ? capability.reasoningEfforts.includes(setting.reasoningEffort) : true;
-      }),
-    [available.modelCapabilities, available.models]
-  );
+  const powerSettings = useMemo(() => modelPowerPresets(options), [options]);
   const selectedPowerIndex = powerSettings.findIndex(
     (setting) => setting.model === current.model && setting.reasoningEffort === current.reasoningEffort
   );
@@ -3470,7 +3446,7 @@ export function RunSettingsPanel({
   const previewPowerSetting = powerSettings[safePowerPreviewIndex];
   const powerPercent = powerSettings.length > 1 ? (safePowerPreviewIndex / (powerSettings.length - 1)) * 100 : 0;
   const powerFillWidth = `calc(${powerPercent}% + ${14 - powerPercent * 0.28}px)`;
-  const solLowIndex = Math.max(0, powerSettings.findIndex((setting) => setting.model === "gpt-6.2-sol" && setting.reasoningEffort === "low"));
+  const solLowIndex = Math.max(0, powerSettings.findIndex((setting) => setting.family === "sol" && setting.reasoningEffort === "low"));
   const opaquePowerPercent = powerSettings.length > 1 ? (solLowIndex / (powerSettings.length - 1)) * 100 : 0;
   const opaquePowerEnd = `calc(${opaquePowerPercent}% + ${14 - opaquePowerPercent * 0.28}px)`;
   const fastModeSupported = availableSpeeds.includes("priority");
@@ -8304,11 +8280,7 @@ export function App() {
   useEffect(() => {
     const settings = state?.runner.settings;
     const options = state?.runner.settingsOptions;
-    const powerSettings = codexPowerSettings.filter((setting) => {
-      if (!options?.models.includes(setting.model)) return false;
-      const capability = options.modelCapabilities?.[setting.model];
-      return !capability || capability.reasoningEfforts.includes(setting.reasoningEffort);
-    });
+    const powerSettings = modelPowerPresets(options);
     const selectedIndex = powerSettings.findIndex(
       (setting) => setting.model === settings?.model && setting.reasoningEffort === settings?.reasoningEffort
     );

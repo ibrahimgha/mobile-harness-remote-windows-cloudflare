@@ -29,7 +29,10 @@ try {
   });
   const at=new Date(Date.now()-3600_000).toISOString();
   const summary={id:'single-send',title:'Single-send regression',projectName:'Isolated test',projectPath:'/test-only',createdAt:at,updatedAt:at,hasResponse:true};
-  const settings={model:'gpt-6.2-sol',reasoningEffort:'medium',speed:'default',updatedAt:at};
+  const startingSettings={model:'gpt-6.2-sol',reasoningEffort:'medium',speed:'default',updatedAt:at};
+  let settings={...startingSettings};
+  const settingsOptions={models:['gpt-6-luna','gpt-6.2-sol','gpt-6.2-astra','gpt-6.3-astra'],reasoningEfforts:['low','medium','max'],speeds:['default']};
+  const settingsRequests=[];
   const messages=[
     {id:'old-prompt',role:'user',kind:'user_prompt',text:'Earlier task',createdAt:at},
     {id:'old-reply',role:'assistant',kind:'assistant_final',isFinal:true,text:Array.from({length:12},(_,i)=>`Earlier response paragraph ${i+1}. This belongs to the previous completed task.`).join('\n\n'),createdAt:at}
@@ -49,7 +52,13 @@ try {
       await new Promise(resolve=>setTimeout(resolve,600));
       body={ok:true,disposition:'started',job:submittedJob};
     }
-    else if(pathname==='/api/state')body={access:{mode:'full'},bridge:{mode:'simulation',targetTitle:'Fixture',controlEnabled:false,platform:'win32'},server:{name:'QC ONLY',uptimeSeconds:1},runner:{mode:'simulation',settings,settingsOptions:{models:['gpt-6-luna','gpt-6.2-sol','gpt-6.2-astra'],reasoningEfforts:['low','medium','max'],speeds:['default']},activeJobs:submittedJob?1:0,queuedJobs:0,recentJobs:submittedJob?[submittedJob]:[],usage:null}};
+    else if(pathname==='/api/run-settings'&&route.request().method()==='PATCH'){
+      const patch=route.request().postDataJSON();
+      settingsRequests.push(patch);
+      settings={...settings,...patch};
+      body={ok:true,settings,options:settingsOptions};
+    }
+    else if(pathname==='/api/state')body={access:{mode:'full'},bridge:{mode:'simulation',targetTitle:'Fixture',controlEnabled:false,platform:'win32'},server:{name:'QC ONLY',uptimeSeconds:1},runner:{mode:'simulation',settings,settingsOptions,activeJobs:submittedJob?1:0,queuedJobs:0,recentJobs:submittedJob?[submittedJob]:[],usage:null}};
     else if(pathname==='/api/chats')body={projects:[{projectName:summary.projectName,projectPath:summary.projectPath,chats:[summary]}],activeRuns:[]};
     else if(pathname.endsWith('/jobs'))body={jobs:submittedJob?[submittedJob]:[],activeJobs:submittedJob?1:0,queuedJobs:0};
     else if(pathname==='/api/chats/single-send'){
@@ -134,6 +143,40 @@ try {
   await content.getByText('A newer response',{exact:true}).waitFor();
   await assertOrder('A newer response');
   console.log('PASS: stale cached prompt bubbles neither follow nor displace newer replies after reopening or polling.');
+
+  const tileUrl=`http://127.0.0.1:${server.httpServer.address().port}/?chat=single-send&control-room-tile=1&control-room-slot=qc`;
+  const composerModel=page.locator('.composer-power-model');
+  await page.goto(tileUrl,{waitUntil:'domcontentloaded'});
+  await composerModel.filter({hasText:'Sol 6.2 Medium'}).waitFor({state:'attached'});
+  await page.getByRole('textbox',{name:'New prompt'}).focus();
+  const composerPower=page.getByRole('slider',{name:'Composer global power'});
+  assert.equal(await composerPower.getAttribute('max'),'5','Control Room keeps six stops');
+  const savedModel=()=>page.waitForResponse(response=>response.url().endsWith('/api/run-settings')&&response.request().method()==='PATCH'&&response.ok());
+  for(const label of ['Sol 6.2 Max','Astra 6.3 Max']){
+    const saved=savedModel();
+    await page.keyboard.down('Control');
+    await page.keyboard.down('3');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.up('3');
+    await page.keyboard.up('Control');
+    await saved;
+    await composerModel.filter({hasText:label}).waitFor();
+    await page.waitForFunction(label=>document.querySelector('input[aria-label="Composer global power"]')?.getAttribute('aria-valuetext')===label,label);
+  }
+  assert.deepEqual(settingsRequests.at(-1),{model:'gpt-6.3-astra',reasoningEffort:'max'},'the Control Room shortcut submits the visible Astra preset');
+  assert.equal(await composerPower.inputValue(),'5');
+
+  settingsOptions.models=settingsOptions.models.filter(model=>model!=='gpt-6.3-astra');
+  settings={...startingSettings};
+  await page.reload({waitUntil:'domcontentloaded'});
+  await composerModel.filter({hasText:'Sol 6.2 Medium'}).waitFor({state:'attached'});
+  await page.getByRole('textbox',{name:'New prompt'}).focus();
+  await Promise.all([savedModel(),composerPower.press('End')]);
+  await composerModel.filter({hasText:'Astra 6.2 Max'}).waitFor();
+  assert.deepEqual(settingsRequests.at(-1),{model:'gpt-6.2-astra',reasoningEffort:'max'},'the slider submits only the Astra version available on an older catalog');
+  assert.equal(posts,1,'model and shortcut checks do not submit more prompts');
+  assert.deepEqual(errors,[]);
+  console.log('PASS: the Control Room keyboard shortcut and slider use six catalog-aware presets, including Astra 6.3 and the Astra 6.2 fallback.');
 } finally {
   await browser?.close();await server.close();
   const resolved=path.resolve(scratch);

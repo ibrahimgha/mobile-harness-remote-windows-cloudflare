@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { isPowerBarTheme, powerBarThemes, powerBarTexture, powerBarTint } from "../src/powerBarThemes.js";
+import { modelPowerPresets } from "../src/modelPowerPresets.js";
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-settings-"));
 const modelsCachePath = path.join(tempDir, "models_cache.json");
@@ -48,11 +49,25 @@ assert.match(appSource, /data-testid="usage-refresh-button"/, "usage refresh kee
 assert.match(appSource, /<span>Refreshing\.\.\.<\/span>/, "usage refresh exposes visible loading text");
 assert.match(appSource, /Measuring with Codex\.\.\./, "usage refresh describes the live account measurement");
 assert.match(appSource, /Not provided by Codex/, "an omitted five-hour bucket is shown honestly");
-assert.match(
-  appSource,
-  /gpt-6-luna", reasoningEffort: "low", modelLabel: "Luna", effortLabel: "Light"[\s\S]*gpt-6-luna", reasoningEffort: "max", modelLabel: "Luna", effortLabel: "Max"[\s\S]*gpt-6\.2-sol", reasoningEffort: "low", modelLabel: "Sol 6\.2", effortLabel: "Low"[\s\S]*gpt-6\.2-sol", reasoningEffort: "medium", modelLabel: "Sol 6\.2", effortLabel: "Medium"[\s\S]*gpt-6\.2-sol", reasoningEffort: "max", modelLabel: "Sol 6\.2", effortLabel: "Max"[\s\S]*gpt-6\.2-astra", reasoningEffort: "max", modelLabel: "Astra 6\.2", effortLabel: "Max"/,
-  "the shared power slider keeps the requested preset order in both settings surfaces"
+const previousModels = ["default", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"];
+const newModels = ["gpt-6.3-astra", ...previousModels, "gpt-6.3-astra-test"];
+const labelsFor = (models: string[]) =>
+  modelPowerPresets({ models, modelCapabilities: {} }).map(({ modelLabel, effortLabel }) => `${modelLabel} ${effortLabel}`);
+assert.deepEqual(labelsFor(newModels), ["Luna Light", "Luna Max", "Sol 6.2 Low", "Sol 6.2 Medium", "Sol 6.2 Max", "Astra 6.3 Max"]);
+assert.deepEqual(labelsFor(previousModels), ["Luna Light", "Luna Max", "Sol 6.2 Low", "Sol 6.2 Medium", "Sol 6.2 Max", "Astra 6.2 Max"]);
+assert.equal(labelsFor(["gpt-6.10-astra", ...newModels]).at(-1), "Astra 6.10 Max", "compare version components numerically");
+assert.deepEqual(modelPowerPresets(undefined), [], "never advertise a preset before the Remote supplies a catalog");
+assert.deepEqual(
+  modelPowerPresets({
+    models: ["gpt-6.2-sol"],
+    modelCapabilities: {
+      "gpt-6.2-sol": { model: "gpt-6.2-sol", label: "Sol", reasoningEfforts: ["low", "medium"], defaultReasoningEffort: "low", speeds: ["default"] }
+    }
+  }).map(({ reasoningEffort }) => reasoningEffort),
+  ["low", "medium"],
+  "never offer a reasoning effort the selected model doesn't support"
 );
+assert.equal(appSource.match(/modelPowerPresets\(options\)/g)?.length, 2, "the selector and Control Room shortcut share the same presets");
 assert.match(appSource, /isControlRoomTile \? "is-control-room-tile"/, "embedded squares identify themselves for tile-specific composer layering");
 assert.match(
   appSource,
