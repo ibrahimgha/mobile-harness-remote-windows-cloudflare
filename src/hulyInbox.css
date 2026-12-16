@@ -28,6 +28,20 @@
 .huly-changed { border-inline-start: 4px solid #237969; }
 .huly-card-meta { display: flex; flex-wrap: wrap; gap: 9px; color: #15574b; font: 13px ui-monospace, monospace; }
 .huly-card h3 { font-size: 16px; line-height: 1.25; }
+.huly-card h3 a { color: inherit; text-decoration-color: #9abbb0; text-underline-offset: .15em; overflow-wrap: anywhere; }
+.huly-facts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px; padding: 7px 0; border-top: 1px solid #d6e1dd; border-bottom: 1px solid #d6e1dd; }
+.huly-facts div { min-width: 0; }
+.huly-facts dt { color: #4a655e; font-size: 11px; }
+.huly-facts dd { margin: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.huly-facts div:nth-child(2) dd { font-variant-numeric: tabular-nums; }
+.huly-card .huly-analysis-state, .huly-card .huly-component, .huly-list .huly-total { color: #4a655e; font-size: 12px; }
+.huly-card .huly-analysis-state { border-inline-start: 2px solid #9abbb0; padding-inline-start: 7px; }
+.huly-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; min-width: 0; }
+.huly-filters label { font-size: 13px; color: #4a655e; }
+.huly-filters select { max-width: 40vw; min-height: 34px; font-size: 16px; color: #15574b; background: #fff;
+  border: 1px solid #c9dcd5; border-radius: 6px; }
+.huly-returns { padding-inline-start: 1.1em; margin: 6px 0; }
 .huly-card p, .huly-review p { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .huly-card details { color: #4a655e; font-size: 14px; }
 .huly-card details p { margin: 5px 0; white-space: pre-wrap; }

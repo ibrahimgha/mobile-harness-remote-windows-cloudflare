@@ -5,7 +5,7 @@ export type InboxCard = {
   id: string; title: string; description: string; url: string; status: string;
   priority: string; modifiedAt: string | null;
 };
-type Snapshot = { board: string; syncedAt: string; syncFailed: boolean; cards: InboxCard[] };
+type Snapshot = { board: string; syncedAt: string; syncFailed: boolean; cards: InboxCard[]; analysisEnabled?: boolean };
 
 export async function hulyBoard(chatId: string): Promise<Board | undefined> {
   if (!process.env.HULY_INBOX_URL || !process.env.HULY_REMOTE_INBOX_TOKEN) return;
@@ -17,8 +17,8 @@ export async function hulyBoard(chatId: string): Promise<Board | undefined> {
   } catch { /* Optional, machine-local mapping. */ }
 }
 
-async function source<T>(board: Board, verify: string[] = []): Promise<T> {
-  const url = new URL("/api/remote-inbox/", process.env.HULY_INBOX_URL);
+async function source<T>(board: Board, verify: string[] = [], retry?: string): Promise<T> {
+  const url = new URL(retry ? "/api/remote-inbox/retry/" : "/api/remote-inbox/", process.env.HULY_INBOX_URL);
   if (url.protocol !== "https:" &&
       !(url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))) {
     throw new Error("Huly inbox requires HTTPS or loopback");
@@ -26,7 +26,9 @@ async function source<T>(board: Board, verify: string[] = []): Promise<T> {
   url.searchParams.set("workspace", board.workspace);
   url.searchParams.set("project", board.project);
   for (const id of verify) url.searchParams.append("verify", id);
+  if (retry) url.searchParams.set("card", retry);
   const response = await fetch(url, {
+    method: retry ? "POST" : "GET",
     headers: { "X-Huly-Inbox-Token": process.env.HULY_REMOTE_INBOX_TOKEN! },
     redirect: "error", signal: AbortSignal.timeout(verify.length ? 23000 : 4500),
   });
@@ -35,6 +37,7 @@ async function source<T>(board: Board, verify: string[] = []): Promise<T> {
 }
 
 export const hulySnapshot = (board: Board) => source<Snapshot>(board);
+export const retryHulyAssessment = (board: Board, id: string) => source<{ queued: boolean }>(board, [], id);
 
 export async function verifyHulySelection(board: Board, cards: InboxCard[]) {
   const live = await source<{ cards: Pick<InboxCard, "id" | "modifiedAt">[] }>(board, cards.map(card => card.id));

@@ -3,9 +3,17 @@ import "./hulyInbox.css";
 
 type Request = <T>(url: string, init?: RequestInit) => Promise<T>;
 type Settings = { model: string; reasoningEffort: string; speed: string };
+const complexityOrder = ["Very High", "High", "Medium", "Low", "Unclear"] as const;
+type Complexity = (typeof complexityOrder)[number];
+type Assessment = { summary: string; component: string; complexity: Complexity; provisional: boolean;
+  why: string; latestReturnReason: string };
 type Card = { id: string; title: string; description: string; status: string; priority: string;
-  url: string; queue: string; modifiedAt: string | null };
-type Snapshot = { enabled: boolean; board?: string; syncedAt?: string; syncFailed?: boolean; cards?: Card[]; message?: string };
+  url: string; queue: string; modifiedAt: string | null; addedBy?: string | null; returnCount?: number | null;
+  assessment?: Assessment | null; analysisState?: "pending" | "ready" | "failed"; analysisRetryAvailable?: boolean;
+  returns?: { at: string; from: string }[];
+  coverage?: { description: boolean; comments: boolean; attachments: boolean } };
+type Snapshot = { enabled: boolean; board?: string; syncedAt?: string; syncFailed?: boolean; cards?: Card[];
+  analysisEnabled?: boolean; analysisRetry?: boolean; message?: string };
 type Mode = "group" | "separate" | "analyze";
 const empty: Card[] = [];
 
@@ -18,6 +26,11 @@ export function HulyInbox({ chatId, request, settings, onAccepted }: {
   const [changed, setChanged] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Card[]>([]);
   const [filter, setFilter] = useState(false);
+  const [zeroReturns, setZeroReturns] = useState(false);
+  const [author, setAuthor] = useState("");
+  const [complexity, setComplexity] = useState("");
+  const [retrying, setRetrying] = useState("");
+  const [retryStatus, setRetryStatus] = useState<{ id: string; text: string }>();
   const [instructions, setInstructions] = useState("");
   const [review, setReview] = useState<{ mode: Mode; id: string; cards: Card[]; instructions: string;
     settings?: Settings }>();
@@ -73,6 +86,32 @@ export function HulyInbox({ chatId, request, settings, onAccepted }: {
   const date = snapshot?.syncedAt ? new Date(snapshot.syncedAt).toLocaleTimeString([], {
     hour: "numeric", minute: "2-digit",
   }) : "";
+  const analysisEnabled = !!snapshot.analysisEnabled;
+  const authors = [...new Set(cards.flatMap(card => card.addedBy ? [card.addedBy] : []))].sort((a, b) => a.localeCompare(b));
+  const rank = (card: Card) => {
+    const index = card.analysisState === "ready" && card.assessment
+      ? complexityOrder.indexOf(card.assessment.complexity) : -1;
+    return index < 0 ? complexityOrder.length : index;
+  };
+  const visible = cards.filter(card => (!filter || card.queue === "not-matched") &&
+    (!analysisEnabled || ((!zeroReturns || card.returnCount === 0) &&
+      (!author || author === card.addedBy) &&
+      (!complexity || (card.analysisState === "ready" && complexity === card.assessment?.complexity)))));
+  if (analysisEnabled) visible.sort((a, b) => rank(a) - rank(b));
+  const retryAssessment = async (card: Card) => {
+    if (retrying) return;
+    setRetrying(card.id);
+    setRetryStatus(undefined);
+    try {
+      const { queued } = await request<{ queued: boolean }>(`${endpoint}/retry-assessment`, {
+        method: "POST", body: JSON.stringify({ card: card.id }), signal: AbortSignal.timeout(7000),
+      });
+      setRetryStatus({ id: card.id, text: queued ? "Assessment queued." : "No retry needed yet." });
+      void refresh();
+    } catch (failure) {
+      setRetryStatus({ id: card.id, text: failure instanceof Error ? failure.message : "Could not retry assessment." });
+    } finally { setRetrying(""); }
+  };
   const prepare = (mode: Mode, chosen: Card[]) => {
     setReceipt("");
     setReview({ mode, id: crypto.randomUUID(), cards: chosen, instructions, settings });
@@ -117,29 +156,71 @@ export function HulyInbox({ chatId, request, settings, onAccepted }: {
       </div>
       <div className="huly-list">
         {snapshot?.enabled && !review ? <>
-          <label className="huly-option"><input type="checkbox" checked={filter} onChange={event => setFilter(event.target.checked)} /> Hide queued and running</label>
+          <div className="huly-filters" aria-label="Filter cards">
+            <label className="huly-option"><input type="checkbox" checked={filter} onChange={event => setFilter(event.target.checked)} /> Hide queued and running</label>
+            {analysisEnabled ? <>
+              <label className="huly-option"><input type="checkbox" checked={zeroReturns} onChange={event => setZeroReturns(event.target.checked)} /> Zero returns</label>
+              <label>Added by <select aria-label="Added by" value={author} onChange={event => setAuthor(event.target.value)}>
+                <option value="">Anyone</option>
+                {author && !authors.includes(author) ? <option value={author}>{author}</option> : null}
+                {authors.map(name => <option key={name}>{name}</option>)}
+              </select></label>
+              <label>Complexity <select aria-label="Complexity" value={complexity} onChange={event => setComplexity(event.target.value)}>
+                <option value="">Any</option>{complexityOrder.map(level => <option key={level}>{level}</option>)}
+              </select></label>
+            </> : null}
+          </div>
           {!cards.length ? <p>{old ? "No cards in the last snapshot." : "No pending cards assigned to you."}</p> : null}
-          {cards.filter(c => !filter || c.queue === "not-matched").map(card => {
+          {cards.length && !visible.length ? <p>No cards match these filters.</p> : null}
+          {visible.map(card => {
             const picked = selected.some(item => item.id === card.id);
-            return <article key={card.id} className={changed.has(card.id) ? "huly-card huly-changed" : "huly-card"}>
+            const assessment = card.assessment;
+            const validLink = /^https?:\/\//i.test(card.url);
+            return <article key={card.id} className={changed.has(card.id) ? "huly-card huly-changed" : "huly-card"}
+              aria-label={card.id}>
               <div className="huly-card-meta"><strong>{card.id}</strong><span>{card.status}</span>
                 {card.queue !== "not-matched" ? <span>{card.queue}</span> : null}
                 {changed.has(card.id) ? <span>Updated</span> : null}</div>
-              <h3>{card.title}</h3>
-              <p>{card.description.replace(/\s+/g, " ").trim().slice(0, 180) || "Open Huly for card details."}</p>
+              <h3>{validLink ? <a href={card.url} target="_blank" rel="noreferrer">{card.title}</a> : card.title}</h3>
+              {analysisEnabled ? <>
+                <dl className="huly-facts">
+                  <div><dt>Added by</dt><dd>{card.addedBy ?? "Unknown"}</dd></div>
+                  <div><dt>Returned</dt><dd>{card.returnCount ?? "Unknown"}</dd></div>
+                  <div><dt>Complexity</dt><dd>{assessment
+                    ? `${assessment.complexity}${assessment.provisional ? " (provisional)" : ""}` : "Not assessed"}</dd></div>
+                  <div><dt>Queue</dt><dd>{card.queue === "not-matched" ? "No local match" : card.queue}</dd></div>
+                </dl>
+                {assessment ? <p className="huly-component">Component: {assessment.component}</p> : null}
+                {card.analysisState !== "ready" ? <p className="huly-analysis-state">
+                  {card.analysisState === "failed" ? assessment ? "Showing previous summary. Refresh failed." : "Assessment unavailable."
+                    : assessment ? "Showing previous summary. Updating." : "Analyzing"}
+                </p> : null}
+              </> : null}
+              <p>{assessment?.summary ?? (card.description.replace(/\s+/g, " ").trim().slice(0, 180) || "Open Huly for card details.")}</p>
               <details><summary>Details</summary>
+                {assessment ? <p>Complexity: {assessment.why}</p> : null}
+                {card.returnCount ? <p>Latest return: {assessment?.latestReturnReason || "Reason not verified."}</p> : null}
+                {card.returns?.length ? <ul className="huly-returns">{card.returns.slice().reverse().map(({ at, from }, i) =>
+                  <li key={`${at}-${i}`}>{new Date(at).toLocaleString()} from {from || "an unknown status"}</li>)}</ul> : null}
+                {card.coverage && (!card.coverage.description || !card.coverage.comments || !card.coverage.attachments) ?
+                  <p>Some card evidence was unavailable.</p> : null}
                 <p>{card.description || "No description in this snapshot."}</p>
                 <p>Priority: {card.priority} · {card.queue === "not-matched" ? "No matching job on this Remote" : card.queue}</p>
-                {/^https?:\/\//i.test(card.url) ? <a href={card.url} target="_blank" rel="noreferrer">Open comments and attachments in Huly</a> : null}
+                {validLink ? <a href={card.url} target="_blank" rel="noreferrer">Open comments and attachments in Huly</a> : null}
               </details>
               <div className="huly-actions">
                 <label className="huly-option"><input type="checkbox" checked={picked} disabled={!picked && selected.length >= 20}
                   onChange={() => setSelected(picked ? selected.filter(item => item.id !== card.id) : [...selected, card])} /> Select</label>
                 <button type="button" onClick={() => prepare("separate", [card])}>Work on this</button>
                 <button type="button" onClick={() => prepare("analyze", [card])}>Analyze</button>
+                {snapshot.analysisRetry && card.analysisRetryAvailable ? <button type="button" disabled={!!retrying}
+                  onClick={() => void retryAssessment(card)}>{retrying === card.id ? "Retrying" : "Retry assessment"}</button> : null}
               </div>
+              {retryStatus?.id === card.id ? <p className="huly-receipt" role="status">{retryStatus.text}</p> : null}
             </article>;
           })}
+          {analysisEnabled ? <p className="huly-total">{visible.length === cards.length ? `${cards.length} total` :
+            `${visible.length} of ${cards.length} cards`}</p> : null}
         </> : null}
         {review ? <section className="huly-review">
           <h3>{review.mode === "analyze" ? "Review analysis request" : "Review dispatch"}</h3>

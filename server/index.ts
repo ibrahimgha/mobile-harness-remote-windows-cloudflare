@@ -21,7 +21,7 @@ import {
 } from "./accessTokens.js";
 import { CodexBridge } from "./codexBridge.js";
 import { CodexRunner } from "./codexRunner.js";
-import { hulyBoard, hulySnapshot, hulyCardMention, verifyHulySelection } from "./hulyInbox.js";
+import { hulyBoard, hulySnapshot, hulyCardMention, retryHulyAssessment, verifyHulySelection } from "./hulyInbox.js";
 import { ConfirmationDecisions, confirmationForChat } from "./confirmations.js";
 import { ConfirmationTable } from "./confirmationTable.js";
 import { startConfirmationInbox } from "./confirmationInbox.js";
@@ -2444,12 +2444,27 @@ app.get("/api/chats/:id/huly-inbox", requireControlAuth, async (req, res) => {
   try {
     const snapshot = await hulySnapshot(board);
     const jobs = runner.pendingJobs;
-    res.json({ enabled: true, ...snapshot, cards: snapshot.cards.map(card => ({
+    res.json({ enabled: true, ...snapshot, analysisRetry: !!snapshot.analysisEnabled, cards: snapshot.cards.map(card => ({
       ...card,
       queue: jobs.find(job => hulyCardMention(job.composerText ?? job.promptPreview, card.id))?.status ?? "not-matched",
     })) });
   } catch {
     res.json({ enabled: true, message: "Could not load Huly. Try again shortly." });
+  }
+});
+
+app.post("/api/chats/:id/huly-inbox/retry-assessment", requireControlAuth, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!tokenRequired || requestAccess(res).mode !== "full") { res.sendStatus(403); return; }
+  const board = await hulyBoard(String(req.params.id));
+  if (!board) { res.sendStatus(404); return; }
+  const card = req.body?.card;
+  if (typeof card !== "string" || card.length > 64 || !/^[\w-]+-[0-9]+$/.test(card) ||
+      card.slice(0, card.lastIndexOf("-")) !== board.project) { res.sendStatus(400); return; }
+  try {
+    res.json(await retryHulyAssessment(board, card));
+  } catch {
+    res.status(503).json({ message: "Could not retry the card assessment." });
   }
 });
 

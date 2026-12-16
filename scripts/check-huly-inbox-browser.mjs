@@ -29,7 +29,12 @@ try {
   const settings = { model: 'gpt-6.2-sol', reasoningEffort: 'medium', speed: 'default' };
   const cards = ['LC-101', 'LC-102'].map((id, i) => ({ id, title: 'Fixture card ' + (i + 1),
     description: 'Check the fixture', status: i ? 'New' : 'Todo', url: 'https://example.test/' + id,
-    priority: 'medium', modifiedAt: now, queue: 'not-matched' }));
+    priority: 'medium', modifiedAt: now, queue: 'not-matched',
+    addedBy: i ? 'Omar Example' : 'Nahla Example', returnCount: i ? null : 0,
+    analysisState: i ? 'failed' : 'ready', analysisRetryAvailable: !!i,
+    assessment: i ? null : { summary: 'A practical summary for the latest request.',
+      component: 'Driver App', complexity: 'High', provisional: false,
+      why: 'Two dependent components change.', latestReturnReason: '' } }));
   let blocked = true, readError = false, cardList = cards;
   // Model an iPhone still holding the standalone stylesheet from before the
   // first attempted fix, even after it reloads the document and its app bundle.
@@ -55,7 +60,13 @@ try {
     else if (url.pathname.endsWith('/jobs')) body = { jobs: [] };
     else if (url.pathname.endsWith('/activity')) body = { runs: [] };
     else if (url.pathname === bare + '/huly-inbox') body = readError ? { enabled: true, message: 'Huly source unavailable' } :
-      { enabled: true, board: 'London Cab', syncedAt: now, cards: cardList };
+      { enabled: true, board: 'London Cab', syncedAt: now, analysisEnabled: true, analysisRetry: true, cards: cardList };
+    else if (url.pathname === bare + '/huly-inbox/retry-assessment') {
+      assert.deepEqual(route.request().postDataJSON(), { card: 'LC-102' });
+      cardList = cards.map(card => card.id === 'LC-102'
+        ? { ...card, analysisState: 'pending', analysisRetryAvailable: false } : card);
+      body = { queued: true };
+    }
     else if (url.pathname === bare + '/huly-inbox/dispatch') {
       sent.push(route.request().postDataJSON());
       if (blocked) { status = 409; body = { message: 'Selected cards changed' }; }
@@ -95,6 +106,25 @@ try {
   await trigger.click();
   const sheet = page.getByRole('dialog', { name: 'London Cab' });
   await sheet.getByText('Fixture card 2').waitFor();
+  const first = sheet.getByRole('article', { name: 'LC-101' });
+  const second = sheet.getByRole('article', { name: 'LC-102' });
+  await first.getByText('A practical summary for the latest request.').waitFor();
+  await first.getByText('Nahla Example').waitFor();
+  await second.getByText('Assessment unavailable.').waitFor();
+  assert.deepEqual(await sheet.getByRole('article').evaluateAll(nodes => nodes.map(node => node.ariaLabel)), ['LC-101', 'LC-102']);
+  const zeros = sheet.getByRole('checkbox', { name: 'Zero returns' });
+  await zeros.check();
+  await second.waitFor({ state: 'hidden' });
+  await zeros.uncheck();
+  await sheet.getByLabel('Added by', { exact: true }).selectOption('Omar Example');
+  await first.waitFor({ state: 'hidden' });
+  await sheet.getByLabel('Added by', { exact: true }).selectOption('');
+  await sheet.getByLabel('Complexity', { exact: true }).selectOption('High');
+  await second.waitFor({ state: 'hidden' });
+  await sheet.getByLabel('Complexity', { exact: true }).selectOption('');
+  await second.getByRole('button', { name: 'Retry assessment' }).click();
+  await second.getByText('Assessment queued.').waitFor();
+  await second.getByText('Analyzing', { exact: true }).waitFor();
   assert.equal(sent.length, 0);
   assert.equal(await sheet.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   for (const select of await sheet.getByRole('checkbox', { name: 'Select', exact: true }).all()) await select.check();
@@ -123,7 +153,7 @@ try {
   await page.getByRole('button', { name: 'Send prompt', exact: true }).click();
   await sheet.waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: one-row header with cached toolbar CSS, mobile menu open/close, inbox, draft preservation, stable dispatch retry, and /todo.');
+  console.log('PASS: mobile header/menu, analyzed card facts and summary, private retry UI, report filters, draft preservation, stable dispatch retry, and /todo.');
 } finally {
   await browser?.close();
   await server?.close();
