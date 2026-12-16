@@ -62,7 +62,10 @@ async function restartReady() {
     job.source !== 'external' && ['running','queued'].includes(job.status));
   if ((runner.activeJobs > 0 || runner.queuedJobs > 0) && !jobs.length) return false;
   return jobs.every(job => journal.pending.some(entry => entry.job?.id === job.id &&
-    entry.job.status === job.status && typeof entry.text === 'string' && entry.text.length > 0 &&
+    (entry.job.status === job.status ||
+      (job.status === 'running' && entry.job.status === 'queued' &&
+        entry.job.recoveredAfterRestart && entry.text === 'resume')) &&
+    typeof entry.text === 'string' && entry.text.length > 0 &&
     (job.status !== 'running' || (job.settings?.model && job.settings?.reasoningEffort &&
       ['model','reasoningEffort','speed'].every(key => entry.job.settings?.[key] === job.settings[key])))));
 }
