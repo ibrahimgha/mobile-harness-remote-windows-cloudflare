@@ -9215,73 +9215,75 @@ export function App() {
             <p className="overline">{serverDisplayName}</p>
             <h2>{topbarTitle}</h2>
           </div>
-          {authenticated && state?.access.mode === "full" && selectedChatId && (
-            <HulyInbox key={selectedChatId} chatId={selectedChatId} request={apiFetch}
-              settings={state.runner.settings} onAccepted={() => void refreshSelectedChat()} />
-          )}
-          <div className="chat-topbar-actions">
-            {!singleChatAccess ? (
-              <>
-                <button
-                  className={`icon-button ${chatActionMode === "rename" ? "is-active" : ""}`}
-                  type="button"
-                  onClick={() => openChatAction("rename")}
-                  disabled={!selectedChatForActions || chatActionBusy}
-                  aria-label="Rename chat"
-                  aria-pressed={chatActionMode === "rename"}
-                  title="Rename chat"
-                >
-                  <Pencil size={18} />
-                </button>
-                <button
-                  className={`icon-button ${chatActionMode === "fork" ? "is-active" : ""}`}
-                  type="button"
-                  onClick={() => openChatAction("fork")}
-                  disabled={!selectedChatForActions || chatActionBusy}
-                  aria-label="Fork chat"
-                  aria-pressed={chatActionMode === "fork"}
-                  title="Fork chat"
-                >
-                  <GitFork size={18} />
-                </button>
-              </>
-            ) : null}
-            <button
-              className={`icon-button message-view-button is-${selectedChatMessageViewMode}`}
-              type="button"
-              onClick={cycleSelectedChatMessageViewMode}
-              disabled={!selectedChatId}
-              aria-label={`Message view: ${selectedChatMessageViewMeta.title}. Press to switch.`}
-              aria-pressed={selectedChatMessageViewMode === "final"}
-              title={`${selectedChatMessageViewMeta.description} Press to switch.`}
-            >
-              <Eye size={18} />
-              <span className="message-view-label">{selectedChatMessageViewMeta.label}</span>
-            </button>
-            <button
-              className="icon-button"
-              type="button"
-              onClick={refreshSelectedChat}
-              disabled={!selectedChatId || refreshingChat}
-              aria-label="Refresh this chat"
-              title="Refresh this chat"
-            >
-              {refreshingChat ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}
-            </button>
-            {!singleChatAccess ? <div className="desktop-status-controls">
-              <StatusControls
-                socketLive={socketLive}
-                state={state}
-                notificationStatus={notificationStatus}
-                notificationBusy={notificationBusy}
-                onNotifications={handleNotificationsClick}
-                onLogout={logout}
-              />
-            </div> : (
-              <button className="icon-button" type="button" onClick={logout} aria-label="Sign out" title="Sign out">
-                <LogOut size={18} />
-              </button>
+          <div className="chat-topbar-controls">
+            {authenticated && state?.access.mode === "full" && selectedChatId && (
+              <HulyInbox key={selectedChatId} chatId={selectedChatId} request={apiFetch}
+                settings={state.runner.settings} onAccepted={() => void refreshSelectedChat()} />
             )}
+            <div className="chat-topbar-actions">
+              {!singleChatAccess ? (
+                <>
+                  <button
+                    className={`icon-button ${chatActionMode === "rename" ? "is-active" : ""}`}
+                    type="button"
+                    onClick={() => openChatAction("rename")}
+                    disabled={!selectedChatForActions || chatActionBusy}
+                    aria-label="Rename chat"
+                    aria-pressed={chatActionMode === "rename"}
+                    title="Rename chat"
+                  >
+                    <Pencil size={18} />
+                  </button>
+                  <button
+                    className={`icon-button ${chatActionMode === "fork" ? "is-active" : ""}`}
+                    type="button"
+                    onClick={() => openChatAction("fork")}
+                    disabled={!selectedChatForActions || chatActionBusy}
+                    aria-label="Fork chat"
+                    aria-pressed={chatActionMode === "fork"}
+                    title="Fork chat"
+                  >
+                    <GitFork size={18} />
+                  </button>
+                </>
+              ) : null}
+              <button
+                className={`icon-button message-view-button is-${selectedChatMessageViewMode}`}
+                type="button"
+                onClick={cycleSelectedChatMessageViewMode}
+                disabled={!selectedChatId}
+                aria-label={`Message view: ${selectedChatMessageViewMeta.title}. Press to switch.`}
+                aria-pressed={selectedChatMessageViewMode === "final"}
+                title={`${selectedChatMessageViewMeta.description} Press to switch.`}
+              >
+                <Eye size={18} />
+                <span className="message-view-label">{selectedChatMessageViewMeta.label}</span>
+              </button>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={refreshSelectedChat}
+                disabled={!selectedChatId || refreshingChat}
+                aria-label="Refresh this chat"
+                title="Refresh this chat"
+              >
+                {refreshingChat ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}
+              </button>
+              {!singleChatAccess ? <div className="desktop-status-controls">
+                <StatusControls
+                  socketLive={socketLive}
+                  state={state}
+                  notificationStatus={notificationStatus}
+                  notificationBusy={notificationBusy}
+                  onNotifications={handleNotificationsClick}
+                  onLogout={logout}
+                />
+              </div> : (
+                <button className="icon-button" type="button" onClick={logout} aria-label="Sign out" title="Sign out">
+                  <LogOut size={18} />
+                </button>
+              )}
+            </div>
           </div>
         </header>
 

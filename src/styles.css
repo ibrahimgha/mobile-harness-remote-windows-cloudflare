@@ -687,6 +687,14 @@ p {
   gap: 8px;
 }
 
+/* One header slot for both controls, even while the inbox loads its count. */
+.chat-topbar-controls {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
 .chat-topbar-actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -5007,6 +5015,11 @@ p {
   .chat-topbar {
     align-items: center;
     gap: 9px;
+  }
+
+  .chat-topbar-controls:has(> .chat-topbar-actions[data-actions-open="true"]) > .huly-trigger {
+    /* Preserve the title width and toggle position while the actions expand. */
+    visibility: hidden;
   }
 
   .chat-topbar-actions {

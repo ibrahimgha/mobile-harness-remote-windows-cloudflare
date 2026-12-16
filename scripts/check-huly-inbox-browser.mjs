@@ -8,16 +8,18 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { chromium, webkit } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-huly-inbox-'));
-const server = await createServer({ configFile: false, plugins: [react()], cacheDir: scratch,
+const origin = process.env.HULY_TEST_ORIGIN;
+const scratch = origin ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'codex-huly-inbox-'));
+const server = origin ? undefined : await createServer({ configFile: false, plugins: [react()], cacheDir: scratch,
   optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom/client', 'react-markdown', 'remark-gfm',
     'rehype-raw', 'rehype-sanitize', 'lucide-react'], entries: ['index.html'] },
-  server: { host: '127.0.0.1', port: 0, watch: null }, logLevel: 'error' });
+  server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' });
 let browser;
 try {
-  await server.listen();
+  await server?.listen();
   browser = await (process.argv.includes('--webkit') ? webkit : chromium).launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+  await page.routeWebSocket(/\/ws(?:\?|$)/, () => { /* Keep the fixture off the live event stream. */ });
   const errors = [], sent = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => localStorage.setItem('control-token', 'fixture-control-token'));
@@ -29,6 +31,17 @@ try {
     description: 'Check the fixture', status: i ? 'New' : 'Todo', url: 'https://example.test/' + id,
     priority: 'medium', modifiedAt: now, queue: 'not-matched' }));
   let blocked = true, readError = false, cardList = cards;
+  // Model an iPhone still holding the standalone stylesheet from before the
+  // first attempted fix, even after it reloads the document and its app bundle.
+  const cachedToolbar = fs.readFileSync(new URL('../public/mobile-chat-actions.css', import.meta.url), 'utf8')
+    .replace(/  \.chat-topbar:has\(> \.huly-trigger\) \{[^}]*\}\s*/g, '')
+    .replace(/  \.chat-topbar:has\(> \.chat-topbar-actions\[data-actions-open="true"\]\) > \.huly-trigger \{[^}]*\}\s*/g, '');
+  assert.ok(!cachedToolbar.includes('.huly-trigger'));
+  let servedCachedToolbar = false;
+  await page.route(/\/mobile-chat-actions\.css(?:\?|$)/, route => {
+    servedCachedToolbar = true;
+    return route.fulfill({ contentType: 'text/css', body: cachedToolbar });
+  });
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     const bare = '/api/chats/' + chat.id;
@@ -52,9 +65,31 @@ try {
     }
     return route.fulfill({ status, json: body });
   });
-  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?chat=${chat.id}`, { waitUntil: 'domcontentloaded' });
+  const url = new URL('/', origin ?? `http://127.0.0.1:${server.httpServer.address().port}`);
+  url.searchParams.set('chat', chat.id);
+  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   const trigger = page.getByRole('button', { name: /^To Do/ });
   await trigger.waitFor();
+  assert.ok(servedCachedToolbar, 'test must exercise the cached standalone stylesheet');
+  const actionMenu = page.getByRole('button', { name: 'Chat actions', exact: true });
+  for (const width of [402, 320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await actionMenu.waitFor();
+    const [todo, dots, title] = await Promise.all([
+      trigger.boundingBox(), actionMenu.boundingBox(), page.locator('.chat-title-copy').boundingBox(),
+    ]);
+    assert.ok(todo && dots && title, `all three controls are measurable at ${width}px`);
+    const centered = rect => rect.y + rect.height / 2;
+    assert.ok(Math.abs(centered(todo) - centered(dots)) < 1 && Math.abs(centered(title) - centered(dots)) < 1,
+      `title, To Do and the menu must share one row at ${width}px with old toolbar CSS; got ${JSON.stringify({ todo, dots, title })}`);
+    assert.ok(title.x + title.width <= todo.x && todo.x + todo.width <= dots.x && dots.x + dots.width <= width);
+    await actionMenu.click();
+    await trigger.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Refresh this chat' }).waitFor();
+    assert.deepEqual(await actionMenu.boundingBox(), dots);
+    await actionMenu.press('Escape');
+    await trigger.waitFor({ state: 'visible' });
+  }
   const editor = page.getByRole('textbox', { name: 'New prompt' });
   await editor.fill('Keep this draft');
   await trigger.click();
@@ -88,9 +123,9 @@ try {
   await page.getByRole('button', { name: 'Send prompt', exact: true }).click();
   await sheet.waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: phone-width inbox, busy fixture, draft preservation, grouped review, stable retry, stale and empty states, /todo.');
+  console.log('PASS: one-row header with cached toolbar CSS, mobile menu open/close, inbox, draft preservation, stable dispatch retry, and /todo.');
 } finally {
   await browser?.close();
-  await server.close();
-  fs.rmSync(scratch, { recursive: true, force: true });
+  await server?.close();
+  if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
 }
