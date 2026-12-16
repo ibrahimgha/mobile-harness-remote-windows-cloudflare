@@ -366,6 +366,11 @@ export class CodexRunner {
       .slice(0, maxRecentJobs);
   }
 
+  get pendingJobs(): CodexRunJob[] {
+    return [...this.externalJobs, ...this.sortedJobs]
+      .filter(job => job.status === "running" || job.status === "queued");
+  }
+
   get externalJobs(): CodexRunJob[] {
     return [...this.externalRunsByChat.values()]
       .filter((run) => !this.runningChatIds.has(run.chatId))

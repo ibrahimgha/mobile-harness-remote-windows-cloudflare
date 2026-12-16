@@ -62,6 +62,7 @@ import {
   useState
 } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import { HulyInbox } from "./HulyInbox";
 import { clipboardAttachmentFiles } from "./clipboardAttachments";
 import { advanceCompletionGlow, type CompletionGlowTracker } from "./controlRoomCompletion";
 import remarkGfm from "remark-gfm";
@@ -8437,6 +8438,12 @@ export function App() {
     const outgoingDraft = options.textOverride ?? liveComposerDraft ?? draft;
     const outgoingAttachments = options.attachmentsOverride ?? pendingAttachments;
 
+    if (!options.textOverride && !outgoingAttachments.length && outgoingDraft.trim() === "/todo" &&
+        document.querySelector("[data-huly-ready='true']")) {
+      window.dispatchEvent(new Event("codex-huly-inbox"));
+      return true;
+    }
+
     if (sending || !targetChatId || (!outgoingDraft.trim() && !outgoingAttachments.length)) {
       return false;
     }
@@ -9208,6 +9215,10 @@ export function App() {
             <p className="overline">{serverDisplayName}</p>
             <h2>{topbarTitle}</h2>
           </div>
+          {authenticated && state?.access.mode === "full" && selectedChatId && (
+            <HulyInbox key={selectedChatId} chatId={selectedChatId} request={apiFetch}
+              settings={state.runner.settings} onAccepted={() => void refreshSelectedChat()} />
+          )}
           <div className="chat-topbar-actions">
             {!singleChatAccess ? (
               <>

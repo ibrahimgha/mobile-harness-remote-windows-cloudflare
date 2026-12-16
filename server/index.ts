@@ -21,6 +21,7 @@ import {
 } from "./accessTokens.js";
 import { CodexBridge } from "./codexBridge.js";
 import { CodexRunner } from "./codexRunner.js";
+import { hulyBoard, hulySnapshot, hulyCardMention, verifyHulySelection } from "./hulyInbox.js";
 import { ConfirmationDecisions, confirmationForChat } from "./confirmations.js";
 import { ConfirmationTable } from "./confirmationTable.js";
 import { startConfirmationInbox } from "./confirmationInbox.js";
@@ -2430,6 +2431,84 @@ app.post("/api/chats/:id/confirmation", requireControlAuth, async (req, res) => 
     });
   } catch (error) {
     res.status(500).json({ ok: false, message: error instanceof Error ? error.message : "Could not submit confirmation" });
+  }
+});
+
+app.get("/api/chats/:id/huly-inbox", requireControlAuth, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!tokenRequired || requestAccess(res).mode !== "full") {
+    res.status(403).json({ message: "Private inbox" }); return;
+  }
+  const board = await hulyBoard(String(req.params.id));
+  if (!board) { res.json({ enabled: false }); return; }
+  try {
+    const snapshot = await hulySnapshot(board);
+    const jobs = runner.pendingJobs;
+    res.json({ enabled: true, ...snapshot, cards: snapshot.cards.map(card => ({
+      ...card,
+      queue: jobs.find(job => hulyCardMention(job.composerText ?? job.promptPreview, card.id))?.status ?? "not-matched",
+    })) });
+  } catch {
+    res.json({ enabled: true, message: "Could not load Huly. Try again shortly." });
+  }
+});
+
+app.post("/api/chats/:id/huly-inbox/dispatch", requireControlAuth, async (req, res) => {
+  if (!tokenRequired || requestAccess(res).mode !== "full") { res.sendStatus(403); return; }
+  const chatId = String(req.params.id);
+  const board = await hulyBoard(chatId);
+  const { selection, mode, requestId, instructions } = req.body ?? {};
+  if (!board) { res.sendStatus(404); return; }
+  if (!["group", "separate", "analyze"].includes(mode) ||
+      typeof requestId !== "string" || !/^[a-f0-9-]{36}$/.test(requestId) ||
+      typeof instructions !== "string" || instructions.length > 2000 ||
+      !Array.isArray(selection) || !selection.length || selection.length > 20 ||
+      selection.some(item => !item || typeof item.id !== "string" || item.id.length > 90 ||
+        !(typeof item.modifiedAt === "string" || item.modifiedAt === null)) ||
+      new Set(selection.map(item => item.id)).size !== selection.length) {
+    res.status(400).json({ message: "Invalid Huly selection" }); return;
+  }
+  try {
+    const groups = mode === "separate" ? selection.map((item) => [item]) : [selection];
+    const keys = groups.map((_group, index) => `huly-${requestId}-${index}`);
+    const replay = keys.map(key => runner.jobForClientRequest(chatId, key));
+    if (replay.every(Boolean)) { res.status(202).json({ jobs: replay }); return; }
+    const chat = await getChat(chatId, { detailTurns: 1 });
+    if (!chat) { res.status(404).json({ message: "Chat not found" }); return; }
+    const settings = settingsForPrompt(req.body?.settings);
+    const remaining = groups.flatMap((group, index) => replay[index] ? [] : group);
+    const { cards } = await hulySnapshot(board);
+    const selected = remaining.map(item => cards.find(card => card.id === item.id && card.modifiedAt === item.modifiedAt));
+    if (selected.some(card => !card) || !await verifyHulySelection(board, selected as NonNullable<(typeof selected)[number]>[])) {
+      res.status(409).json({ message: "Selected cards changed or are no longer assigned to you. Refresh and review them." }); return;
+    }
+    await runner.refreshExternalActivity(true);
+    const jobs = runner.pendingJobs;
+    if (mode !== "analyze" && remaining.some(item => jobs.some(job =>
+      job.clientRequestId !== undefined && keys.includes(job.clientRequestId) ? false :
+        hulyCardMention(job.composerText ?? job.promptPreview, item.id)))) {
+      res.status(409).json({ message: "Selected cards already match queued or running work on this Remote." }); return;
+    }
+    const accepted = groups.map((group, index) => {
+      const current = runner.jobForClientRequest(chatId, keys[index]);
+      if (current) return current;
+      const ids = group.map(item => item.id).join(", ");
+      const text = `${ids}: ${mode === "analyze"
+        ? "Read-only triage. Explain the current request, smallest correct change, complexity and why. Do not edit or dispatch."
+        : "Work on these exact Huly cards in this chat. Read each current card, latest comments and attachments first, and follow this project's status, worker, testing and deployment rules. Do not take on other cards."}\nBoard: ${board.workspace}/${board.project}.${instructions ? "\nUser instructions: " + instructions : ""}`;
+      const summary = summarizePrompt(text);
+      const job = runner.enqueue({
+        chatId, projectPath: chat.projectPath, clientRequestId: keys[index], text, composerText: text,
+        promptPreview: String(summary.promptPreview), promptHash: String(summary.promptHash),
+        textLength: text.length, inputSource: "typed", settings,
+      });
+      pushEvent("action", "Huly inbox prompt accepted", { action: "huly-inbox-dispatch", chatId, jobId: job.id, cardIds: group.map(item => item.id) });
+      return job;
+    });
+    res.status(202).json({ jobs: accepted });
+  } catch (error) {
+    res.status(error instanceof PromptSettingsError ? 400 : 503)
+      .json({ message: error instanceof PromptSettingsError ? error.message : "Could not confirm dispatch. Retry this same selection to check its receipt." });
   }
 });
 
