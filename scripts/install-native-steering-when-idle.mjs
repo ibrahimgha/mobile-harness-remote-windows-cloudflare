@@ -26,6 +26,9 @@ const resumePath = path.join(stage, 'resume-after-restart.json');
 const config = parse(fs.readFileSync(path.join(project, '.env')));
 const port = Number(config.PORT || 8787);
 const headers = {'x-control-token': config.CONTROL_TOKEN || ''};
+// Explicit opt-in for an operator-authorized Windows restart. The runner
+// restores interrupted jobs as same-settings resumes ahead of pending work.
+const recoverPending = process.platform === 'win32' && process.env.CODEX_RELEASE_RESTART_WITH_PENDING === '1';
 const log = message => { const line = new Date().toISOString() + ' ' + message; fs.appendFileSync(logPath, line + '\n'); console.log(line); };
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function copy(from, to) { fs.mkdirSync(path.dirname(to), {recursive: true}); fs.copyFileSync(from, to); }
@@ -47,6 +50,21 @@ async function idle() {
   const runner = state.runner;
   return runner && runner.activeJobs === 0 && runner.queuedJobs === 0 &&
     !(runner.recentJobs || []).some(job => job.status === 'running' || job.status === 'queued');
+}
+async function restartReady() {
+  if (!recoverPending) return idle();
+  const {runner} = await api('/api/state');
+  if (runner?.mode !== 'codex-app-server') throw new Error('Pending-work restart requires the native runner');
+  const statePath = path.resolve(project, config.CODEX_RUNNER_STATE_PATH || '.runtime/codex-runner-state.json');
+  const journal = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  if (journal.version !== 1 || !Array.isArray(journal.pending)) throw new Error('Runner journal could not be verified');
+  const jobs = (runner.recentJobs || []).filter(job =>
+    job.source !== 'external' && ['running','queued'].includes(job.status));
+  if ((runner.activeJobs > 0 || runner.queuedJobs > 0) && !jobs.length) return false;
+  return jobs.every(job => journal.pending.some(entry => entry.job?.id === job.id &&
+    entry.job.status === job.status && typeof entry.text === 'string' && entry.text.length > 0 &&
+    (job.status !== 'running' || (job.settings?.model && job.settings?.reasoningEffort &&
+      ['model','reasoningEffort','speed'].every(key => entry.job.settings?.[key] === job.settings[key])))));
 }
 function serviceAction(action) {
   const command = process.platform === 'win32' ? 'powershell.exe' : 'systemctl';
@@ -119,9 +137,9 @@ async function main() {
     if ((!runtimeFile&&!skillFile) || entry.path.split('/').includes('..')) throw new Error('Unexpected release target');
     if (sha(path.join(stage,entry.path)) !== entry.sha256) throw new Error('Staged file checksum mismatch: ' + entry.path);
   }
-  if (!await idle()) { log('Deferred: active or queued jobs remain'); process.exitCode=75; return; }
+  if (!await restartReady()) { log('Deferred: active or queued jobs remain, or their recovery journal is not ready'); process.exitCode=75; return; }
   await delay(3000);
-  if (!await idle()) { log('Deferred: new work arrived during idle confirmation'); process.exitCode=75; return; }
+  if (!await restartReady()) { log('Deferred: work changed during restart confirmation'); process.exitCode=75; return; }
   const ui = snapshotUi();
   if (!release.versionControlled) save(path.join(backup,'ui-before.json'),ui);
   for (const entry of release.files) {
@@ -136,8 +154,9 @@ async function main() {
     const existing=fs.existsSync(connection)?JSON.parse(fs.readFileSync(connection,'utf8')):{};
     save(connection,{...existing,publicUrl});
   }
-  if (!await idle()) { log('Deferred: work arrived during installation preparation'); process.exitCode=75; return; }
-  log('Idle reconfirmed after preparation; stopping only the remote service');
+  if (!await restartReady()) { log('Deferred: work changed during installation preparation'); process.exitCode=75; return; }
+  log(recoverPending ? 'Pending work verified in the runner journal; stopping only the remote service'
+    : 'Idle reconfirmed after preparation; stopping only the remote service');
   serviceAction('stop');
   try {
     // Retain all old hashed assets. Publish index only after the matching files.
