@@ -1,6 +1,16 @@
 .chat-actions-toggle { display: none; }
 
 @media (max-width: 920px) {
+  .chat-topbar:has(> .huly-trigger) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  /* Keep the same title width and toggle position while actions slide over
+     the inbox slot. Visibility also removes the hidden button from tab order. */
+  .chat-topbar:has(> .chat-topbar-actions[data-actions-open="true"]) > .huly-trigger {
+    visibility: hidden;
+  }
+
   .chat-topbar .chat-topbar-actions {
     position: relative;
     z-index: 10;
