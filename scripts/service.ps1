@@ -444,10 +444,10 @@ function Stop-PidFile {
     [string]$Kind
   )
 
-  $processIds = @(
+  $processIds = @(@(
     @(Read-Pids -Path $Path) +
     @(Get-ManagedProcessIds -Kind $Kind)
-  ) | Select-Object -Unique
+  ) | Select-Object -Unique)
   $stoppedAny = $false
 
   foreach ($processId in $processIds | Select-Object -Unique) {

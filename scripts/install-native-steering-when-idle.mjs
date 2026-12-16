@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {createConnection} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {parse} from 'dotenv';
 
@@ -80,6 +81,15 @@ function serviceAction(action) {
   try { result = spawnSync(command, args, {cwd: project, windowsHide:true, stdio:['ignore',output,output], timeout:120000}); }
   finally { fs.closeSync(output); }
   if (result.error || result.status !== 0) throw new Error(`Service ${action} failed: ${result.error?.message || 'see service action log; exit ' + result.status}`);
+}
+function serviceListening() {
+  return new Promise(resolve => {
+    const socket = createConnection({host:'127.0.0.1',port});
+    const finish = result => { socket.destroy(); resolve(result); };
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+    socket.setTimeout(1000, () => finish(true));
+  });
 }
 function snapshotUi() {
   const files = [];
@@ -160,8 +170,9 @@ async function main() {
   if (!await restartReady()) { log('Deferred: work changed during installation preparation'); process.exitCode=75; return; }
   log(recoverPending ? 'Pending work verified in the runner journal; stopping only the remote service'
     : 'Idle reconfirmed after preparation; stopping only the remote service');
-  serviceAction('stop');
   try {
+    serviceAction('stop');
+    if (await serviceListening()) throw new Error('Remote still owns its port after shutdown; no files were replaced.');
     // Retain all old hashed assets. Publish index only after the matching files.
     for (const entry of [...release.files].sort((a,b) => Number(a.path==='dist/index.html') - Number(b.path==='dist/index.html'))) {
       copy(path.join(stage,entry.path),path.join(project,entry.path));
