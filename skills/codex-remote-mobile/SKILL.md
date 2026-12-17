@@ -39,6 +39,14 @@ The Remote marks spoken input in `codex_remote_context` as `voice` or `mixed`. T
 
 When a transcription ambiguity would change the target or outcome, surface the plausible interpretation and ask a focused question. Briefly mention a correction when it materially affects the work. For explicit requests for verbatim text, preserve the supplied wording. Typed input retains its ordinary interpretation.
 
+## Link a chat to its Huly To Do
+
+When asked to link this chat, use the exact chat ID in `codex_remote_context` and the machine in the installed `connection.json`. Resolve the actual Huly workspace slug and project identifier from the project link or authenticated Huly metadata. Keep the existing mappings when adding the chat in the Remote's private `.runtime/huly-inbox-boards.json`.
+
+A complete link includes the **analyzed card format** (summary, Added by, Returned, component, complexity, and queue status) unless the user asks for the counter only. On the shared dashboard, ensure the same `workspace/project` is in `HULY_REMOTE_INBOX_BOARDS` for the HTTP service and sync worker, and in `HULY_INBOX_ANALYSIS_BOARDS` for the HTTP service and assessment worker. Use their existing shared environment file where configured and preserve other boards. Apply service environment changes on the dashboard; a chat mapping alone needs no Codex Remote restart.
+
+Verify with an authenticated GET to `/api/chats/<chat-id>/huly-inbox`: confirm the correct board, `enabled: true`, and `analysisEnabled: true` for the full format. Check assessment state when cards exist; distinguish an empty board, pending assessments, and ready summaries. A visible counter alone is not verification. Linking or checking the inbox does not submit a chat prompt or change Huly cards.
+
 ## Visible worker handoffs
 
 When the user asks this chat to prompt another worker or chat, send the task through that machine's authenticated Codex Remote API. This creates a visible queued/running job with a real chat timeline, progress, model/reasoning/speed metadata, and the usual completion notifications.
