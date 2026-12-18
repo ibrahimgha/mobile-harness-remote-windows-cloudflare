@@ -9218,6 +9218,7 @@ export function App() {
           <div className="chat-topbar-controls">
             {authenticated && state?.access.mode === "full" && selectedChatId && (
               <HulyInbox key={selectedChatId} chatId={selectedChatId} request={apiFetch}
+                jobs={state.runner.recentJobs}
                 settings={state.runner.settings} onAccepted={() => void refreshSelectedChat()} />
             )}
             <div className="chat-topbar-actions">

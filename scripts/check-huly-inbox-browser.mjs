@@ -135,7 +135,15 @@ try {
   await sheet.getByText('Selected cards changed', { exact: true }).waitFor();
   blocked = false;
   await sheet.getByRole('button', { name: 'Retry same request' }).click();
-  await sheet.getByText('Accepted in this chat: 1 prompt.').waitFor();
+  await sheet.waitFor({ state: 'hidden' });
+  assert.equal(await editor.textContent(), 'Keep this draft');
+  cardList = [...cards, ...['not-matched', 'running', 'queued'].map((queue, i) =>
+    ({ ...cards[0], id: 'LC-' + (103 + i), status: 'In Progress', queue }))];
+  await trigger.click();
+  await sheet.getByRole('article', { name: 'LC-103' }).waitFor();
+  assert.equal(await sheet.getByRole('article', { name: 'LC-104' }).count(), 0);
+  await sheet.getByRole('article', { name: 'LC-105' }).waitFor();
+  assert.equal(await page.locator('.huly-trigger b').textContent(), '4');
   assert.deepEqual(sent[0], sent[1]);
   assert.deepEqual(sent[1].selection.map(c => c.id), ['LC-101', 'LC-102']);
   assert.equal(sent[1].settings.model, settings.model);

@@ -17,7 +17,8 @@ type Snapshot = { enabled: boolean; board?: string; syncedAt?: string; syncFaile
 type Mode = "group" | "separate" | "analyze";
 const empty: Card[] = [];
 
-export function HulyInbox({ chatId, request, settings, onAccepted }: {
+export function HulyInbox({ chatId, request, settings, jobs, onAccepted }: {
+  jobs: { status: string; composerText?: string; promptPreview: string }[];
   chatId: string; request: Request; settings?: Settings; onAccepted: () => void;
 }) {
   const endpoint = `/api/chats/${encodeURIComponent(chatId)}/huly-inbox`;
@@ -79,8 +80,13 @@ export function HulyInbox({ chatId, request, settings, onAccepted }: {
     return () => window.removeEventListener("codex-huly-inbox", open);
   }, [snapshot?.enabled]);
 
-  const cards = snapshot?.cards ?? empty;
   if (!snapshot?.enabled) return null;
+  // The snapshot checks all pending jobs. Live updates also catch a job starting
+  // between polls, or a newer queued mention masking a running one.
+  const running = new Set(jobs.filter(job => job.status === "running").flatMap(job =>
+    (job.composerText ?? job.promptPreview ?? "").toUpperCase().match(/[\w-]+-\d+(?![\w-])/g) ?? []));
+  const cards = (snapshot.cards ?? empty).filter(card => card.status.trim().toLowerCase() !== "in progress" ||
+    (card.queue !== "running" && !running.has(card.id.toUpperCase())));
   const old = !!error || !!snapshot?.syncFailed || !snapshot?.syncedAt ||
     Date.now() - Date.parse(snapshot.syncedAt) > 5 * 60_000;
   const date = snapshot?.syncedAt ? new Date(snapshot.syncedAt).toLocaleTimeString([], {
@@ -127,12 +133,12 @@ export function HulyInbox({ chatId, request, settings, onAccepted }: {
           selection: review.cards.map(({ id, modifiedAt }) => ({ id, modifiedAt })),
         }),
       });
+      if (!result.jobs?.length) throw new Error("No prompt confirmed. Retry the same request.");
       setReview(undefined);
       setSelected([]);
       setInstructions("");
-      setReceipt(`Accepted in this chat: ${result.jobs.length} ${result.jobs.length === 1 ? "prompt" : "prompts"}.`);
+      modal.current?.close();
       onAccepted();
-      void refresh();
     } catch (failure) {
       setReceipt(failure instanceof Error ? failure.message : "Could not confirm dispatch.");
     } finally { setBusy(false); }

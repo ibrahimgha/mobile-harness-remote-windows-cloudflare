@@ -1,5 +1,7 @@
 # Huly inbox pilot
 
+The To Do count also includes assigned In Progress cards without a matching running job on this Remote. Queued-only matches still count and keep their queue label. The sheet closes once dispatch is accepted; a failed submission stays open for retry.
+
 The inbox is visible only to fully authenticated users and only in explicitly mapped chats. The PWA prefetches card snapshots on chat selection. To view them use **To Do** or send a draft containing only `/todo` with no attachments. The shortcut opens the panel without submitting or modifying the draft.
 
 - Set `HULY_INBOX_URL` (HTTPS or HTTP loopback) and `HULY_REMOTE_INBOX_TOKEN` in the Remote's service environment. Set the same token and a comma-separated `HULY_REMOTE_INBOX_BOARDS` allowlist on the Huly Dashboard service and its existing sync timer. No token is sent to browsers. Treat this token as a read credential for the enabled boards.
