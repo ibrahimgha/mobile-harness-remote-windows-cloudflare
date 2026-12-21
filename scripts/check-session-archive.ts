@@ -14,6 +14,8 @@ try {
   await fs.mkdir(sessions);
   process.env.CODEX_SESSIONS_DIR=sessions;
   process.env.CODEX_SESSION_INDEX=path.join(root,"session_index.jsonl");
+  process.env.CODEX_SESSION_SUMMARY_TAIL_BYTES="4096";
+  process.env.CODEX_CHAT_DETAIL_BYTES="65536";
   db=new DatabaseSync(path.join(root,"state_5.sqlite"));
   db.exec("CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, title TEXT, created_at INTEGER, updated_at INTEGER, first_user_message TEXT, source TEXT, thread_source TEXT, archived INTEGER)");
   const insert=db.prepare("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?)");
@@ -37,6 +39,8 @@ try {
   assert.equal(compressedSessionRows(sessions).length,350);
   const {listChats,getChat,clearSessionCache}=await import("../server/codexSessions.js");
   assert.equal((await listChats()).totalChats,350,"sidebar includes compressed chats beyond old 300 limit without extracting them");
+  assert.equal((await listChats({plainOnly:true})).totalChats,0);
+  assert.equal(await getChat(id(1),{plainOnly:true,detailTurns:1}),null);
   assert.equal((await fs.readdir(sessions)).filter(f=>f.endsWith(".jsonl")).length,0);
   const selected=await getChat(id(1));
   assert.equal(selected?.lastPrompt?.text,"Original prompt 1");
@@ -61,6 +65,34 @@ try {
   clearSessionCache();
   const all=await listChats();
   assert.equal(all.totalChats,655,"all plain and compressed user chats remain visible, with no duplicates or 300-file truncation");
+  assert.equal((await listChats({plainOnly:true})).totalChats,308);
+  assert.equal((await getChat(id(1),{plainOnly:true,detailTurns:1}))?.lastPrompt?.text,"Original prompt 1");
+  // Measure the parser's actual tail reads after deep paging and appends.
+  const padding = JSON.stringify({type:"ignored",data:"x".repeat(90000)})+"\n";
+  await fs.writeFile(file(1),content(1)+padding+content(1)+content(1));
+  const open = fs.open;
+  const reads:number[]=[];
+  fs.open = async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if(args[0]===file(1)) {
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer:Buffer,offset:number,length:number,position:number) => {
+        if(position>0) reads.push(length);
+        return read(buffer,offset,length,position);
+      }) as typeof handle.read;
+    }
+    return handle;
+  };
+  try {
+    await getChat(id(1),{detailTurns:10});
+    for(let i=0;i<3;i++){
+      reads.length=0;
+      const chat=await getChat(id(1),{plainOnly:true,detailTurns:1,messageMode:"final"});
+      assert.equal(chat?.lastPrompt?.text,"Original prompt 1");
+      assert.deepEqual(reads,[4096],"small reads must not inherit deep windows or grow with appends");
+      await fs.appendFile(file(1),content(1));
+    }
+  } finally { fs.open=open; }
   console.log("PASS: 655 plain/compressed chats, metadata-only listing, selected/native restore, exact history, concurrency, live-writer preservation, corrupted-frame cleanup and subagent/archive/path exclusions.");
 } finally {
   db?.close();

@@ -57,7 +57,6 @@ type DetailTailWindow = {
   fileSize: number;
   mtimeMs: number;
   ctimeMs: number;
-  requiredPrompts: number;
   bytes: number;
 };
 
@@ -304,7 +303,7 @@ async function scanFiles(root: string): Promise<string[]> {
   return sorted;
 }
 
-export async function findSessionFile(id: string): Promise<string | null> {
+export async function findSessionFile(id: string, plainOnly = false): Promise<string | null> {
   const cached = sessionPaths.get(id);
   if (cached) {
     try {
@@ -317,6 +316,7 @@ export async function findSessionFile(id: string): Promise<string | null> {
   await collectJsonlFiles(sessionsRoot);
   const plain = sessionPaths.get(id);
   if (plain) return plain;
+  if (plainOnly) return null;
   const archived = compressedSessionRows(sessionsRoot).find(row => row.id === id);
   return archived ? materializeSession(archived.rollout_path) : null;
 }
@@ -453,20 +453,19 @@ export async function resolveTranscriptTailBytes(
 async function detailBytesForTurns(filePath: string, requestedTurns: number): Promise<number> {
   const stat = await fs.stat(filePath);
   const requiredPrompts = clampDetailTurns(requestedTurns) + 1;
-  const previous = detailTailWindows.get(filePath);
-  const appendedBytes = previous && stat.size >= previous.fileSize ? stat.size - previous.fileSize : 0;
-  const previousWindowBytes =
-    previous && stat.size >= previous.fileSize ? Math.min(stat.size, previous.bytes + appendedBytes) : 0;
-  // Background confirmation checks only need one turn. Grow on demand.
-  const initialBytes = Math.max(requestedTurns === 1 ? summaryTailBytes : detailTailBytes, previousWindowBytes);
+  // A deep page must not set the minimum read size for future polls. On
+  // append, resolve from the new end so old large turns can fall out.
+  const key = JSON.stringify([filePath, requiredPrompts]);
+  const previous = detailTailWindows.get(key);
+  const initialBytes = requestedTurns === 1 ? summaryTailBytes : detailTailBytes;
   const bytes =
-    previous && previous.requiredPrompts >= requiredPrompts && previous.fileSize === stat.size
+    previous && previous.fileSize === stat.size
       && previous.mtimeMs === stat.mtimeMs && previous.ctimeMs === stat.ctimeMs
       ? previous.bytes
       : await resolveTranscriptTailBytes(filePath, stat.size, initialBytes, requiredPrompts);
 
-  detailTailWindows.delete(filePath);
-  detailTailWindows.set(filePath, { fileSize: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, requiredPrompts, bytes });
+  detailTailWindows.delete(key);
+  detailTailWindows.set(key, { fileSize: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, bytes });
 
   while (detailTailWindows.size > maxRememberedDetailTailWindows) {
     const oldestKey = detailTailWindows.keys().next().value;
@@ -1142,7 +1141,7 @@ async function scanSessions(maxTailBytes: number, version: number): Promise<Pars
   return sessions;
 }
 
-export async function listChats(): Promise<{ projects: ChatProjectGroup[]; totalChats: number }> {
+export async function listChats({ plainOnly = false } = {}): Promise<{ projects: ChatProjectGroup[]; totalChats: number }> {
   const sessions = await readSessions();
   const missingIndexSessions = sessions
     .filter((session) => !session.indexed && session.projectName !== "Unknown project")
@@ -1163,7 +1162,7 @@ export async function listChats(): Promise<{ projects: ChatProjectGroup[]; total
   const groups = new Map<string, ChatProjectGroup & { sortTime: number }>();
   const summaries = sessions.map(toSummary);
   const knownIds = new Set(summaries.map(s => s.id));
-  for (const row of compressedSessionRows(sessionsRoot)) {
+  for (const row of plainOnly ? [] : compressedSessionRows(sessionsRoot)) {
     if (knownIds.has(row.id)) continue;
     const createdAt = new Date(row.created_at * 1000).toISOString();
     const updatedAt = new Date(row.updated_at * 1000).toISOString();
@@ -1200,8 +1199,10 @@ export async function listChats(): Promise<{ projects: ChatProjectGroup[]; total
   };
 }
 
-export async function getChat(id: string, options: { detailTurns?: number; messageMode?: ChatMessageViewMode } = {}): Promise<ChatDetail | null> {
-  const filePath = await findSessionFile(id);
+export async function getChat(id: string, options: { detailTurns?: number; messageMode?: ChatMessageViewMode; plainOnly?: boolean } = {}): Promise<ChatDetail | null> {
+  // Background callers must never restore a compressed rollout, even if it
+  // was compressed after the sidebar snapshot was taken.
+  const filePath = await findSessionFile(id, options.plainOnly);
 
   if (!filePath) {
     return null;

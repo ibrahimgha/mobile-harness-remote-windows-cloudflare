@@ -541,6 +541,19 @@ function Ensure-Build {
   }
 }
 
+function Test-WorkerRestartBlock {
+  param([int]$AppProcessId)
+  # Native workers are direct children. The durable journal also contains
+  # delayed, queued, and interrupted work, none of which proves liveness.
+  try {
+    $workers = Get-CimInstance Win32_Process -Filter "ParentProcessId = $AppProcessId AND Name = 'codex.exe'" -ErrorAction Stop
+    return [bool]$workers
+  } catch {
+    Write-ServiceLog "Worker discovery unavailable; preserving app until next check"
+    return $true
+  }
+}
+
 function Start-Remote {
   param([switch]$FromWatchdog)
 
@@ -565,6 +578,7 @@ function Start-Remote {
 
   # A limited watchdog may not see the pre-login server's command line.
   $unmanagedListener = $false
+  $deferred = $false
   if (-not $appRunning) {
     $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
     if ($listeners | Where-Object { $_.Port -eq 8787 }) {
@@ -572,7 +586,7 @@ function Start-Remote {
       $appRunning = Test-LocalHealth
       if (-not $appRunning) {
         Write-ServiceLog "Port 8787 occupied by unverified listener; refusing duplicate launch"
-        return
+        $deferred = $true
       }
     }
   }
@@ -586,28 +600,21 @@ function Start-Remote {
     }
 
     if (-not $localHealthy) {
-      try {
-        $runnerState = Join-Path $RuntimeDir "codex-runner-state.json"
-        if (Test-Path -LiteralPath $runnerState) {
-          $state = Get-Content -LiteralPath $runnerState -Raw | ConvertFrom-Json
-          if (@($state.pending).Count -gt 0) {
-            Write-ServiceLog "Deferring unhealthy app restart while jobs are pending"
-            return
-          }
-        }
-        if (Get-CimInstance Win32_Process -Filter "ParentProcessId = $appPid AND Name = 'codex.exe'" -ErrorAction Stop) { return }
-      } catch {
-        Write-ServiceLog "Cannot verify runner idle; deferring restart"
-        return
+      if (Test-WorkerRestartBlock -AppProcessId $appPid) {
+        Write-ServiceLog "Deferring app restart to protect possible live workers"
+        $deferred = $true
+      } else {
+        Write-Host "Codex window remote app is running but unhealthy; restarting it."
+        Write-ServiceLog "App pid=$appPid failed confirmed local health check; restarting"
+        Stop-PidFile -Name "Codex window remote app" -Path $AppPidFile -Kind "app"
+        $appPid = $null
+        $appRunning = $false
       }
-      Write-Host "Codex window remote app is running but unhealthy; restarting it."
-      Write-ServiceLog "App pid=$appPid failed confirmed local health check; restarting"
-      Stop-PidFile -Name "Codex window remote app" -Path $AppPidFile -Kind "app"
-      $appPid = $null
-      $appRunning = $false
     }
   }
 
+  # A failed origin cannot diagnose the tunnel. Still start a missing tunnel.
+  if ($deferred -and $tunnelRunning) { return }
   if (
     $tunnelRunning -and
     $appRunning -and
@@ -644,7 +651,7 @@ function Start-Remote {
   $nodeExe = if ($appRunning) { "node.exe" } else { Get-NodeExe }
   $cloudflaredExe = if ($tunnelRunning) { "cloudflared.exe" } else { Get-CloudflaredExe }
 
-  if (-not $appRunning) {
+  if (-not $appRunning -and -not $deferred) {
   Start-ManagedProcess `
     -Name "Codex window remote app" `
     -Kind "app" `

@@ -281,7 +281,7 @@ export function formatJobPushNotification(
 
 export async function sendJobPushNotification(job: CodexRunJob, event: "completed" | "failed"): Promise<SendResult> {
   clearSessionCache();
-  const chat = await getChat(job.chatId).catch(() => null);
+  const chat = await getChat(job.chatId, { detailTurns: 1, plainOnly: true }).catch(() => null);
   const response = job.logPaths?.lastMessage ? await fs.readFile(job.logPaths.lastMessage, "utf8").catch(() => "") : "";
   const { title, body } = formatJobPushNotification(job, event, {
     projectName: chat?.projectName,

@@ -1108,7 +1108,7 @@ async function createControlRoomTrackerSnapshot(): Promise<ControlRoomTrackerSna
     await Promise.all(
       activeSessionRuns.map(async (run) => {
         try {
-          const chat = await getChat(run.chatId);
+          const chat = await getChat(run.chatId, { detailTurns: 1, plainOnly: true });
           if (!chat) return;
           const message = [...chat.messages].reverse().find((candidate) => candidate.model || candidate.reasoningEffort);
           if (message) {
@@ -1889,23 +1889,24 @@ let confirmationScanError: string | null = null;
 function refreshConfirmationTable() {
   if (confirmationScan) return confirmationScan;
   confirmationScan = (async () => {
-    const index = await listChats();
+    const index = await listChats({ plainOnly: true });
     const audit = (await readAuditEvents(5000)).map(event => event.detail?.job).filter((job): job is CodexRunJob => Boolean(job));
+    let failed = 0;
     for (const summary of index.projects.flatMap(project => project.chats)) {
       const jobs = runner.jobsForChat(summary.id);
       const version = JSON.stringify([summary.updatedAt, jobs.map(job => [job.id, job.status])]);
       if (confirmationVersions.get(summary.id) === version) continue;
       await confirmationDecisions.exclusive(summary.id, async () => {
-        const chat = await getChat(summary.id, { detailTurns: 1, messageMode: "final" });
+        const chat = await getChat(summary.id, { detailTurns: 1, messageMode: "final", plainOnly: true });
         if (!chat) return;
         const enriched = attachPromptRunSettings(chat, [...jobs, ...audit]);
         const pending = confirmationForChat(enriched, jobs);
         confirmationTable.sync(enriched, jobs, pending ? confirmationDecisions.get(chat.id, pending.id) : undefined);
         confirmationVersions.set(summary.id, version);
-      });
+      }).catch(() => { failed++; });
     }
     confirmationScanAt = new Date().toISOString();
-    confirmationScanError = null;
+    confirmationScanError = failed ? `Could not index ${failed} chat(s); retrying next scan` : null;
   })().catch(error => { confirmationScanError = error instanceof Error ? error.message : "Confirmation indexing failed"; })
     .finally(() => { confirmationScan = undefined; });
   return confirmationScan;
