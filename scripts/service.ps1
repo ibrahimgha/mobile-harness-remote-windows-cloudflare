@@ -367,6 +367,16 @@ function Resolve-ManagedPid {
 
   $trackedPid = Read-Pid -Path $Path
   $managedPids = @(Get-ManagedProcessIds -Kind $Kind)
+  if ($Kind -eq "app") {
+    # Do not let a stale PID file select a failed duplicate over the listener.
+    $owner = Get-NetTCPConnection -LocalPort 8787 -State Listen -ErrorAction SilentlyContinue |
+      Select-Object -First 1 -ExpandProperty OwningProcess
+    if ($owner -and $managedPids -contains $owner) {
+      Set-Content -LiteralPath $Path -Value $owner -Encoding ascii
+      return $owner
+    }
+    if ($owner) { return $null }
+  }
   if ($managedPids.Count -eq 0) {
     Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     return $null
@@ -553,7 +563,21 @@ function Start-Remote {
   $appRunning = Test-ManagedPid -ProcessId $appPid -Kind "app"
   $tunnelRunning = Test-ManagedPid -ProcessId $tunnelPid -Kind "tunnel"
 
-  if ($appRunning -and (Get-PidAgeSeconds -ProcessId $appPid) -gt 25) {
+  # A limited watchdog may not see the pre-login server's command line.
+  $unmanagedListener = $false
+  if (-not $appRunning) {
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    if ($listeners | Where-Object { $_.Port -eq 8787 }) {
+      $unmanagedListener = $true
+      $appRunning = Test-LocalHealth
+      if (-not $appRunning) {
+        Write-ServiceLog "Port 8787 occupied by unverified listener; refusing duplicate launch"
+        return
+      }
+    }
+  }
+
+  if ($appRunning -and -not $unmanagedListener -and (Get-PidAgeSeconds -ProcessId $appPid) -gt 25) {
     $localHealthy = Test-LocalHealth
     if (-not $localHealthy) {
       Write-ServiceLog "App pid=$appPid failed first local health check; retrying before restart"
@@ -562,6 +586,20 @@ function Start-Remote {
     }
 
     if (-not $localHealthy) {
+      try {
+        $runnerState = Join-Path $RuntimeDir "codex-runner-state.json"
+        if (Test-Path -LiteralPath $runnerState) {
+          $state = Get-Content -LiteralPath $runnerState -Raw | ConvertFrom-Json
+          if (@($state.pending).Count -gt 0) {
+            Write-ServiceLog "Deferring unhealthy app restart while jobs are pending"
+            return
+          }
+        }
+        if (Get-CimInstance Win32_Process -Filter "ParentProcessId = $appPid AND Name = 'codex.exe'" -ErrorAction Stop) { return }
+      } catch {
+        Write-ServiceLog "Cannot verify runner idle; deferring restart"
+        return
+      }
       Write-Host "Codex window remote app is running but unhealthy; restarting it."
       Write-ServiceLog "App pid=$appPid failed confirmed local health check; restarting"
       Stop-PidFile -Name "Codex window remote app" -Path $AppPidFile -Kind "app"
@@ -606,6 +644,7 @@ function Start-Remote {
   $nodeExe = if ($appRunning) { "node.exe" } else { Get-NodeExe }
   $cloudflaredExe = if ($tunnelRunning) { "cloudflared.exe" } else { Get-CloudflaredExe }
 
+  if (-not $appRunning) {
   Start-ManagedProcess `
     -Name "Codex window remote app" `
     -Kind "app" `
@@ -616,6 +655,7 @@ function Start-Remote {
     -Stderr $appErr
 
   Start-Sleep -Seconds 2
+  }
 
   Start-ManagedProcess `
     -Name "Cloudflare tunnel" `

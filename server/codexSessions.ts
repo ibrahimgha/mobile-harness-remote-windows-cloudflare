@@ -28,7 +28,11 @@ const maxDetailTurns = Math.max(defaultDetailTurns, Number(process.env.CODEX_CHA
 const maxEventTextLength = Math.max(1000, Number(process.env.CODEX_CHAT_EVENT_TEXT_BYTES ?? 12000) || 12000);
 
 let summarySessionsCache: { expiresAt: number; sessions: ParsedSession[] } | null = null;
-const parsedFiles = new ParsedFileCache<ParsedSession | null>();
+const parsedFiles = new ParsedFileCache<ParsedSession | null>(1536, 96 * 1024 * 1024);
+let listing: Promise<string[]> | undefined;
+let sessionPaths = new Map<string, string>();
+let summaries: Promise<ParsedSession[]> | undefined;
+let generation = 0;
 export function sessionParseCacheStats() { return { hits: parsedFiles.hits, misses: parsedFiles.misses }; }
 
 type IndexedSession = {
@@ -73,6 +77,7 @@ type SessionMetaPayload = {
 };
 
 export function clearSessionCache() {
+  generation++;
   summarySessionsCache = null;
   // Per-file parse/tail caches validate against file metadata on access.
   // Job heartbeats must not evict unchanged history for every other chat.
@@ -234,7 +239,12 @@ function safeDate(value: string | undefined, fallbackMs: number): { iso: string;
   return { iso: new Date(fallbackMs).toISOString(), ms: fallbackMs };
 }
 
-async function collectJsonlFiles(root: string): Promise<string[]> {
+function collectJsonlFiles(root: string): Promise<string[]> {
+  if (root !== sessionsRoot) return scanFiles(root);
+  return listing ??= scanFiles(root).finally(() => { listing = undefined; });
+}
+
+async function scanFiles(root: string): Promise<string[]> {
   const files: string[] = [];
 
   async function visit(dir: string) {
@@ -278,16 +288,34 @@ async function collectJsonlFiles(root: string): Promise<string[]> {
     }
   }
 
-  return withStats
+  const sorted = withStats
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, maxSessionFiles)
     .map((entry) => entry.filePath);
+  if (root === sessionsRoot) {
+    // Publish atomically. Preserve newest-first precedence for duplicate ids.
+    const next = new Map<string, string>();
+    for (const file of sorted) {
+      const id = idFromFilename(file);
+      if (!next.has(id)) next.set(id, file);
+    }
+    sessionPaths = next;
+  }
+  return sorted;
 }
 
 export async function findSessionFile(id: string): Promise<string | null> {
-  const files = await collectJsonlFiles(sessionsRoot);
-
-  const plain = files.find((filePath) => idFromFilename(filePath) === id);
+  const cached = sessionPaths.get(id);
+  if (cached) {
+    try {
+      if ((await fs.lstat(cached)).isFile()) return cached;
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  // Cold start, new chat or moved rollout. List refreshes also rebuild the map.
+  await collectJsonlFiles(sessionsRoot);
+  const plain = sessionPaths.get(id);
   if (plain) return plain;
   const archived = compressedSessionRows(sessionsRoot).find(row => row.id === id);
   return archived ? materializeSession(archived.rollout_path) : null;
@@ -429,7 +457,8 @@ async function detailBytesForTurns(filePath: string, requestedTurns: number): Pr
   const appendedBytes = previous && stat.size >= previous.fileSize ? stat.size - previous.fileSize : 0;
   const previousWindowBytes =
     previous && stat.size >= previous.fileSize ? Math.min(stat.size, previous.bytes + appendedBytes) : 0;
-  const initialBytes = Math.max(detailTailBytes, previousWindowBytes);
+  // Background confirmation checks only need one turn. Grow on demand.
+  const initialBytes = Math.max(requestedTurns === 1 ? summaryTailBytes : detailTailBytes, previousWindowBytes);
   const bytes =
     previous && previous.requiredPrompts >= requiredPrompts && previous.fileSize === stat.size
       && previous.mtimeMs === stat.mtimeMs && previous.ctimeMs === stat.ctimeMs
@@ -1079,8 +1108,12 @@ async function readSessions(maxTailBytes = summaryTailBytes): Promise<ParsedSess
     return summarySessionsCache.sessions;
   }
 
-  const index = await readSessionIndex();
-  const files = await collectJsonlFiles(sessionsRoot);
+  if (!canUseCache) return scanSessions(maxTailBytes, -1);
+  return summaries ??= scanSessions(maxTailBytes, generation).finally(() => { summaries = undefined; });
+}
+
+async function scanSessions(maxTailBytes: number, version: number): Promise<ParsedSession[]> {
+  const [index, files] = await Promise.all([readSessionIndex(), collectJsonlFiles(sessionsRoot)]);
   const parsed: Array<ParsedSession | null> = [];
 
   for (let offset = 0; offset < files.length; offset += parseConcurrency) {
@@ -1099,7 +1132,7 @@ async function readSessions(maxTailBytes = summaryTailBytes): Promise<ParsedSess
     .filter((session): session is ParsedSession => Boolean(session))
     .sort((a, b) => b.sortTime - a.sortTime);
 
-  if (canUseCache) {
+  if (version === generation) {
     summarySessionsCache = {
       expiresAt: Date.now() + cacheMs,
       sessions

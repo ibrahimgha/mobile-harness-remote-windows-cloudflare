@@ -61,7 +61,14 @@ export async function appendAuditEvent(event: BridgeEvent): Promise<void> {
   await fs.appendFile(auditLogPath, `${JSON.stringify(event)}\n`, "utf8");
 }
 
+let recentRead: Promise<BridgeEvent[]> | undefined;
+
 export async function readAuditEvents(limit: number): Promise<BridgeEvent[]> {
+  if (limit !== maxAuditReadLimit) return readSnapshot(limit);
+  return recentRead ??= readSnapshot(limit).finally(() => { recentRead = undefined; });
+}
+
+async function readSnapshot(limit: number): Promise<BridgeEvent[]> {
   const safeLimit = Math.max(1, Math.min(maxAuditReadLimit, Math.trunc(limit) || 50));
 
   try {
