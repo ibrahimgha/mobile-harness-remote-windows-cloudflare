@@ -82,7 +82,22 @@ function serviceAction(action) {
   finally { fs.closeSync(output); }
   if (result.error || result.status !== 0) throw new Error(`Service ${action} failed: ${result.error?.message || 'see service action log; exit ' + result.status}`);
 }
-function serviceListening() {
+async function serviceListening() {
+  if (process.platform === 'win32') {
+    // Check listeners directly: a TCP timeout does not establish ownership.
+    // Allow a short shutdown grace period, failing closed on inspection errors.
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid service port');
+    const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `$ErrorActionPreference='Stop'; for ($i=0; $i -lt 20; $i++) {
+        if (-not ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+          Where-Object { $_.Port -eq ${port} })) { Write-Output 'closed'; exit 0 }
+        Start-Sleep -Milliseconds 250
+      }; Write-Output 'listening'`], {encoding:'utf8', windowsHide:true, timeout:15000});
+    if (probe.status !== 0 || !['closed','listening'].includes(probe.stdout?.trim())) {
+      throw new Error('Could not verify Windows listener shutdown');
+    }
+    return probe.stdout.trim() === 'listening';
+  }
   return new Promise(resolve => {
     const socket = createConnection({host:'127.0.0.1',port});
     const finish = result => { socket.destroy(); resolve(result); };
