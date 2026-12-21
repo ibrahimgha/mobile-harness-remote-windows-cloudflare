@@ -465,9 +465,22 @@ function Stop-PidFile {
       if ($Kind -eq "app") {
         # Stop the full Node/Codex process tree. The runner journal converts any
         # interrupted in-flight work into a same-settings `resume` job on boot.
-        & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0 -and (Test-Pid -ProcessId $processId)) {
+        # A short-lived grandchild may exit during enumeration. Windows
+        # PowerShell can turn that stderr line into a terminating exception
+        # before taskkill reaches Node. Check the actual processes instead.
+        $workers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $processId AND Name = 'codex.exe'" -ErrorAction Stop)
+        & {
+          $ErrorActionPreference = 'Continue'
+          & taskkill.exe /PID $processId /T /F 2>&1 | Out-Null
+        }
+        if (Test-ManagedPid -ProcessId $processId -Kind "app") {
           Stop-Process -Id $processId -Force
+        }
+        foreach ($worker in $workers) {
+          $remaining = Get-CimInstance Win32_Process -Filter "ProcessId = $($worker.ProcessId)" -ErrorAction Stop
+          if ($remaining -and $remaining.CreationDate -eq $worker.CreationDate -and $remaining.ParentProcessId -eq $processId) {
+            Stop-Process -Id $worker.ProcessId -Force
+          }
         }
       } else {
         Stop-Process -Id $processId -Force
