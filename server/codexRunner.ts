@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import fs from "node:fs/promises";
 import { transcriptLines } from "./transcriptLines.js";
+import { findSessionFile } from "./codexSessions.js";
 import type { ActiveSessionRun } from "./sessionActivity.js";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +68,6 @@ type RunLogCandidate = {
 const maxRecentJobs = 160;
 const maxHeartbeatLength = 1200;
 const maxHeartbeatHistory = 8;
-const sessionsRoot = process.env.CODEX_SESSIONS_DIR ?? path.join(os.homedir(), ".codex", "sessions");
 const transcriptVerifyAttempts = Number(process.env.CODEX_TRANSCRIPT_VERIFY_ATTEMPTS ?? 5);
 const transcriptVerifyDelayMs = Number(process.env.CODEX_TRANSCRIPT_VERIFY_DELAY_MS ?? 350);
 const postTurnCompletedGraceMs = Number(process.env.CODEX_POST_TURN_COMPLETED_GRACE_MS ?? 15000);
@@ -1286,39 +1286,8 @@ export class CodexRunner {
     this.processNext();
   }
 
-  private async findSessionPath(chatId: string): Promise<string | null> {
-    async function visit(dir: string): Promise<string | null> {
-      let entries: Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>;
-
-      try {
-        entries = await fs.readdir(dir, { withFileTypes: true });
-      } catch {
-        return null;
-      }
-
-      for (const entry of entries) {
-        const entryPath = path.join(dir, entry.name);
-
-        if (entry.isFile() && entry.name.endsWith(`${chatId}.jsonl`)) {
-          return entryPath;
-        }
-
-        if (entry.isDirectory()) {
-          const found = await visit(entryPath);
-          if (found) {
-            return found;
-          }
-        }
-      }
-
-      return null;
-    }
-
-    return visit(sessionsRoot);
-  }
-
   private async readTranscriptStatus(job: CodexRunJob, text: string): Promise<CodexTranscriptStatus> {
-    const sessionPath = await this.findSessionPath(job.chatId);
+    const sessionPath = await findSessionFile(job.chatId);
     const checkedAt = new Date().toISOString();
 
     if (!sessionPath) {
@@ -1334,8 +1303,13 @@ export class CodexRunner {
     let promptVisible = false;
     let responseVisible = false;
 
-    try {
-      for await (const line of transcriptLines(sessionPath)) {
+    async function checkWindow(file: string, start: number) {
+      let skipFragment = start > 0;
+      for await (const line of transcriptLines(file, start)) {
+        if (skipFragment) {
+          skipFragment = false;
+          continue;
+        }
         if (!line.includes('"type":"message"')) {
           continue;
         }
@@ -1372,6 +1346,13 @@ export class CodexRunner {
           continue;
         }
       }
+    }
+
+    try {
+      // The last matching prompt wins. Fall back for long turns and split records.
+      const start = Math.max(0, (await fs.stat(sessionPath)).size - 4 * 1024 * 1024);
+      await checkWindow(sessionPath, start);
+      if (start && !promptVisible) await checkWindow(sessionPath, 0);
     } catch {
       return {
         checkedAt,
